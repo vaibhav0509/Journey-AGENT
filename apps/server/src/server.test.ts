@@ -195,6 +195,55 @@ test('per-IP limit uses X-Real-IP only behind a trusted proxy; /widget.js is ser
   assert.equal((await fetch(`${base}/widget.js`)).status, 404); // no widget passed
 });
 
+test('admin API: off without a token, needs the token, saves agents and journeys that the public API then serves', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agents-'));
+  await writeAgent(dir, 'shop', {});
+  const llmConfig = { baseUrl: 'http://localhost:1/v1', apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 };
+  const TOKEN = 'a'.repeat(40);
+  const app = createApp({ agents: await loadAgents(dir), llm: llmConfig, log: () => {}, adminToken: TOKEN, dashboard: new Map([['index.html', Buffer.from('<h1>dash</h1>')]]) });
+  await new Promise<void>((r) => app.listen(0, r));
+  const url = `http://localhost:${(app.address() as AddressInfo).port}`;
+  const call = (method: string, path: string, body?: unknown, token = TOKEN) =>
+    fetch(`${url}/admin/v1${path}`, { method, headers: { authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+  try {
+    assert.equal((await fetch(`${base}/admin/v1/agents`)).status, 404, 'off when no token is configured');
+    assert.equal((await call('GET', '/agents', undefined, 'wrong')).status, 401);
+    assert.equal((await fetch(`${url}/admin/v1/agents`)).status, 401);
+    assert.deepEqual(await (await call('GET', '/agents')).json(), [{ id: 'shop', name: 'shop', enabled: true, allowed_domains: ['localhost'], journeys: 1 }]);
+
+    const detail = (await (await call('GET', '/agents/shop')).json()) as Record<string, any>;
+    assert.equal(detail.system_md, 'You are the shop assistant.');
+    const { id: _id, journeys: _journeys, ...settings } = detail;
+    const edited = { ...settings, system_md: 'You sell shoes.', enabled: false };
+    assert.equal((await call('PUT', '/agents/shop', edited)).status, 200);
+    assert.deepEqual(await (await fetch(`${url}/v1/agents/shop/config`)).json(), { enabled: false, name: 'shop' }, 'kill switch applies at once');
+    assert.equal(((await (await call('GET', '/agents/shop')).json()) as any).journeys.length, 1, 'saving settings keeps journeys');
+
+    const bad = await call('PUT', '/agents/shop', { ...edited, allowed_domains: [] });
+    assert.equal(bad.status, 400);
+    assert.match(((await bad.json()) as { error: string }).error, /allowed_domains/);
+    assert.equal((await call('PUT', '/agents/Bad_Id', edited)).status, 400);
+    assert.equal((await call('PUT', '/agents/new-one', { ...edited, name: 'New' })).status, 200, 'PUT creates');
+
+    const journey = JSON.parse(demoJourney);
+    assert.equal((await call('PUT', '/agents/shop/journeys/other-id', journey)).status, 400, 'id must match the URL');
+    assert.equal((await call('PUT', '/agents/shop/journeys/import-contacts', { ...journey, steps: [] })).status, 400);
+    journey.steps[0].narration = 'Edited narration.';
+    const saved = (await (await call('PUT', '/agents/shop/journeys/import-contacts', journey)).json()) as { version: number };
+    assert.equal(saved.version, journey.version + 1, 'each save is a new version');
+    const served = (await (await fetch(`${url}/v1/agents/new-one/journeys/import-contacts`)).status);
+    assert.equal(served, 404);
+    assert.equal((await call('DELETE', '/agents/shop/journeys/import-contacts')).status, 204);
+    assert.equal((await call('DELETE', '/agents/shop/journeys/import-contacts')).status, 404);
+
+    const page = await fetch(`${url}/dashboard/agents/shop`);
+    assert.equal(await page.text(), '<h1>dash</h1>', 'unknown dashboard paths get index.html');
+    assert.match(page.headers.get('content-security-policy') ?? '', /default-src 'self'/);
+  } finally {
+    app.close();
+  }
+});
+
 test('pickCandidates ranks by overlap with the question', async () => {
   const agents = await loadAgents(join(new URL('../agents', import.meta.url).pathname));
   const demo = agents.get('demo')!;

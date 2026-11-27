@@ -18,12 +18,13 @@ Humans record what to do and where, the LLM picks which recording fits, code pla
 | `apps/server/migrations/` | Postgres schema, applied in order at API startup |
 | `apps/server/agents/<id>/` | One folder per agent: `agent.json` (settings), `system.md` (its instructions), `journeys/*.json` |
 | `packages/recorder` | Recorder (local sandbox): records walkthroughs on any site in Chrome, replays them, publishes drafts that pass |
+| `apps/dashboard` | Dashboard (React + Vite): edit agents' instructions, settings, kill switch and walkthroughs; embed snippet. Served by the API at `/dashboard` |
 | `packages/widget` | The embed script: chat panel, offer card, guide mode, "Do it for me", element finder. Builds to one file, `dist/widget.js` |
 | `apps/demo-site` | A small static "demo shop" used to try and test the widget |
 | `scripts/` | `serve.mjs` (demo site), `dev.mjs` (runs everything), `mock-llm.mjs` (fake model for dev and tests) |
 | `e2e/` | Playwright tests on the demo site |
 
-Not built yet: login, dashboard, knowledge. Database: Neon Postgres for chat sessions and token totals. Hosting: Railway (`Dockerfile`). See [PROGRESS.md](PROGRESS.md).
+Not built yet: login, test chat, draft/publish, knowledge. Database: Neon Postgres for chat sessions and token totals. Hosting: Railway (`Dockerfile`). See [PROGRESS.md](PROGRESS.md).
 
 ## Run it
 
@@ -68,12 +69,25 @@ Opens the site in Chrome with the widget injected and starts the local API (real
 The root `Dockerfile` builds one image: the API, which also serves the widget at `/widget.js`. Same pattern as any Docker host.
 
 1. New Railway project → deploy from the GitHub repo. Railway builds the `Dockerfile` it finds at the root.
-2. Variables: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED` (copy from your `.env`; never commit it), and `TRUST_PROXY=1`. Railway sets `PORT`.
+2. Variables: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED` (copy from your `.env`; never commit it), `TRUST_PROXY=1`, and `ADMIN_TOKEN` (`openssl rand -hex 32`) to turn on the dashboard. Railway sets `PORT`.
 3. Settings → Networking → generate a domain. Check `https://<domain>/health` returns `{"ok":true}`.
 4. Keep **one replica**: sessions are in Postgres, but the per-minute rate limits are still per instance.
 5. On the site: `<script src="https://<domain>/widget.js" data-api="https://<domain>" data-agent="vaibhav" data-position="left" async></script>`. The site's hostname must be in the agent's `allowed_domains`.
 
 `TRUST_PROXY=1` makes rate limits use `X-Real-IP`, which Railway's proxy sets to the visitor's IP ([Railway: specs and limits](https://docs.railway.com/networking/public-networking/specs-and-limits)). Without it every visitor shares the proxy's limit. Never set it where clients reach the server directly, or they can fake their IP.
+
+## Dashboard
+
+`https://<api host>/dashboard`. It is on only when the server has `ADMIN_TOKEN` (32+ characters); you paste that token once per browser tab. There is no login yet (plan decision #9): anyone with the token can edit every agent, so keep it secret.
+
+- **Instructions**: the agent's `system.md`. **Settings**: name, allowed websites, limits. Saving makes it live at once.
+- **Turn off / Turn on**: the kill switch, with an in-page confirm.
+- **Walkthroughs**: each one drawn as a route of steps; edit narration, "only the visitor may do this step" (destructive) and what happens if an element is missing. Every save is a new version, so visitors mid-walkthrough keep the one they started.
+- **Embed**: the script tag for the site.
+
+Agent folders in `apps/server/agents/` seed the store at startup: a new agent or a new walkthrough file is added, but an agent or walkthrough the store already has is **not** overwritten, so dashboard edits survive redeploys. To change an existing one, use the dashboard.
+
+Local development: `npm run server` (with `ADMIN_TOKEN` in `.env`) and `npm run dashboard` (Vite on :5173, proxies to the API).
 
 ## Database (Neon Postgres)
 
@@ -123,6 +137,8 @@ The server builds the prompt as: `system.md`, then fixed **platform rules** (in 
 | `GET /v1/agents/{id}/config` | `{enabled, name}`; the widget renders nothing when disabled |
 | `GET /v1/agents/{id}/journeys/{journey_id}` | The published journey |
 | `GET /health` | `{ok: true}` |
+| `GET /dashboard` | The dashboard (when built and `ADMIN_TOKEN` is set) |
+| `/admin/v1/agents[/<id>[/journeys/<id>]]` | Dashboard API: `GET`, `PUT` (create or replace), `DELETE` a walkthrough. `Authorization: Bearer <ADMIN_TOKEN>` |
 | `GET /widget.js` | The built widget (when `packages/widget/dist/widget.js` exists) |
 
 ## Embed

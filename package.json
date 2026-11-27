@@ -7,10 +7,11 @@
   },
   "workspaces": [
     "packages/*",
-    "apps/server"
+    "apps/server",
+    "apps/dashboard"
   ],
   "scripts": {
-    "build": "npm run build -w @journey-agent/widget -w @journey-agent/recorder",
+    "build": "npm run build -w @journey-agent/widget -w @journey-agent/recorder -w @journey-agent/dashboard",
     "dev": "npm run build && node scripts/dev.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test \"packages/*/src/**/*.test.ts\" \"apps/*/src/**/*.test.ts\"",
@@ -20,7 +21,8 @@
     "dev:mock": "npm run build && node scripts/dev.mjs --mock",
     "try": "npm run build && node scripts/try-site.mjs",
     "record": "npm run build && node packages/recorder/src/cli.ts record",
-    "replay": "npm run build && node packages/recorder/src/cli.ts replay"
+    "replay": "npm run build && node packages/recorder/src/cli.ts replay",
+    "dashboard": "npm run dev -w @journey-agent/dashboard"
   },
   "devDependencies": {
     "@neon/config": "1.14.8",

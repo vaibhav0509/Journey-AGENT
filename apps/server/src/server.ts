@@ -1,13 +1,16 @@
 // Public API for the widget (plan 5.2). No login: every request is treated as hostile.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { LlmConfig } from '@journey-agent/llm';
-import { originAllowed, type Agent } from './agents.ts';
+import { JourneyError, parseJourney } from '@journey-agent/step-format';
+import { AgentError, agentSettings, originAllowed, parseAgent, type Agent } from './agents.ts';
 import { runTurn, type ServerEvent, type Turn } from './chat.ts';
 import { memoryStore, type Store } from './store.ts';
 
 const SESSION_IDLE_MS = 30 * 60_000;
 const MAX_BODY_BYTES = 16 * 1024;
+const MAX_ADMIN_BODY_BYTES = 256 * 1024; // system.md is up to 20,000 characters; journeys can be long
+const ADMIN_REQUESTS_PER_MINUTE = 120;
 const WIDGET_REQUESTS_PER_MINUTE = 60;
 
 export const CAP_TEXT = 'The assistant is not available right now. Please try again later.';
@@ -23,6 +26,10 @@ export interface AppOptions {
   store?: Store;
   /** The built widget file, served at /widget.js so one host serves both. */
   widgetJs?: string;
+  /** Turns on /admin/v1 (the dashboard's API). shortcut: one shared token until login exists (plan decision #9). */
+  adminToken?: string;
+  /** Built dashboard files by path ("index.html", "assets/…"), served under /dashboard/. */
+  dashboard?: Map<string, Buffer>;
   /** Behind a proxy that overwrites X-Real-IP (Railway does); never set it when clients reach the server directly, or they can fake their IP. */
   trustProxy?: boolean;
 }
@@ -36,7 +43,13 @@ class HttpError extends Error {
   }
 }
 
-export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now, store = memoryStore(now), widgetJs, trustProxy = false }: AppOptions): Server {
+export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now, store = memoryStore(now), widgetJs, adminToken, dashboard, trustProxy = false }: AppOptions): Server {
+  // Compare digests so the check takes the same time whatever the guess (and works for any length).
+  const adminDigest = adminToken ? createHash('sha256').update(adminToken).digest() : undefined;
+  const isAdmin = (req: IncomingMessage) => {
+    const given = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+    return !!adminDigest && !!given && timingSafeEqual(adminDigest, createHash('sha256').update(given).digest());
+  };
   // shortcut: rate-limit windows are per instance; fine for one replica, move to the store if you add more
   const windows = new Map<string, { count: number; resetAt: number }>();
 
@@ -75,6 +88,27 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       if (!allow(`ip:${ip}:widget`, WIDGET_REQUESTS_PER_MINUTE)) throw new HttpError(429, 'Too many requests');
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=300' });
       return res.end(widgetJs);
+    }
+
+    if (req.method === 'GET' && dashboard && (url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/'))) {
+      // Files come from a map built at startup, so no request path can reach the disk.
+      const path = url.pathname.replace(/^\/dashboard\/?/, '');
+      const file = dashboard.has(path) ? path : 'index.html';
+      res.writeHead(200, {
+        'content-type': CONTENT_TYPES[file.slice(file.lastIndexOf('.'))] ?? 'application/octet-stream',
+        'cache-control': file.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        // Fonts come from Google Fonts; everything else from this server only.
+        'content-security-policy': "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'",
+        'x-content-type-options': 'nosniff',
+      });
+      return res.end(dashboard.get(file));
+    }
+
+    if (url.pathname.startsWith('/admin/v1/')) {
+      if (!adminDigest) throw new HttpError(404, 'Not found');
+      if (!allow(`admin:${ip}`, ADMIN_REQUESTS_PER_MINUTE)) throw new HttpError(429, 'Too many requests');
+      if (!isAdmin(req)) throw new HttpError(401, 'Admin token required');
+      return admin(req, res, url.pathname.slice('/admin/v1'.length));
     }
 
     const agentPath = /^\/v1\/agents\/([^/]+)\/(config|journeys\/([^/]+))$/.exec(url.pathname);
@@ -165,6 +199,54 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     throw new HttpError(404, 'Not found');
   };
 
+  const agentDetail = (a: Agent) => ({ id: a.id, ...agentSettings(a), journeys: [...a.journeys.values()] });
+
+  const admin = async (req: IncomingMessage, res: ServerResponse, path: string) => {
+    if (req.method === 'GET' && path === '/agents') {
+      return json(res, 200, [...agents.values()].map((a) => ({ id: a.id, name: a.name, enabled: a.enabled, allowed_domains: a.allowedDomains, journeys: a.journeys.size })));
+    }
+    const m = /^\/agents\/([^/]+)(?:\/journeys\/([^/]+))?$/.exec(path);
+    if (!m) throw new HttpError(404, 'Not found');
+    const id = decodeURIComponent(m[1]);
+    const journeyId = m[2] && decodeURIComponent(m[2]);
+    const existing = agents.get(id);
+    const body = req.method === 'PUT' ? await readJson(req, MAX_ADMIN_BODY_BYTES) : {};
+
+    if (!journeyId && req.method === 'GET') {
+      if (!existing) throw new HttpError(404, 'Unknown agent');
+      return json(res, 200, agentDetail(existing));
+    }
+    if (!journeyId && req.method === 'PUT') {
+      // Create or replace the settings; journeys stay. Saved = live (shortcut: no draft/publish yet, plan 5.7).
+      const agent = validated(() => parseAgent(id, body));
+      agent.journeys = existing?.journeys ?? new Map();
+      await store.saveAgent(agent);
+      agents.set(id, agent);
+      log({ event: 'admin_save_agent', agent: id });
+      return json(res, 200, agentDetail(agent));
+    }
+    if (journeyId && req.method === 'PUT') {
+      if (!existing) throw new HttpError(404, 'Unknown agent');
+      const journey = validated(() => parseJourney(body));
+      if (journey.journey_id !== journeyId) throw new HttpError(400, 'journey_id must match the URL');
+      // A new version on every save: visitors mid-walkthrough stay on the version they started (plan 5.3 resume rule).
+      journey.version = Math.max(journey.version, (existing.journeys.get(journeyId)?.version ?? 0) + 1);
+      await store.saveJourney(id, journey);
+      existing.journeys.set(journeyId, journey);
+      log({ event: 'admin_save_journey', agent: id, journey: journeyId });
+      return json(res, 200, journey);
+    }
+    if (journeyId && req.method === 'DELETE') {
+      if (!existing?.journeys.has(journeyId)) throw new HttpError(404, 'Unknown journey');
+      await store.deleteJourney(id, journeyId);
+      existing.journeys.delete(journeyId);
+      log({ event: 'admin_delete_journey', agent: id, journey: journeyId });
+      res.writeHead(204).end();
+      return;
+    }
+    throw new HttpError(405, 'Method not allowed');
+  };
+
   return createServer((req, res) => {
     route(req, res).catch((error) => {
       const status = error instanceof HttpError ? error.status : 500;
@@ -186,12 +268,27 @@ function json(res: ServerResponse, status: number, body: unknown, cache = 'no-st
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': cache }).end(JSON.stringify(body));
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+/** Validation errors from untrusted input become 400s with their message. */
+function validated<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    if (error instanceof AgentError || error instanceof JourneyError) throw new HttpError(400, error.message);
+    throw error;
+  }
+}
+
+const CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json',
+};
+
+async function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new HttpError(413, 'Request too large');
+    if (size > maxBytes) throw new HttpError(413, 'Request too large');
     chunks.push(chunk);
   }
   try {

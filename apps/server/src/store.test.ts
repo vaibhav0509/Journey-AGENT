@@ -2,6 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { parseJourney } from '@journey-agent/step-format';
+import { parseAgent } from './agents.ts';
 import { migrate } from './migrate.ts';
 import { memoryStore, postgresStore, type Store } from './store.ts';
 
@@ -38,6 +41,36 @@ for (const [name, make] of [
       await store.addTokens(agent, '2026-11-28', 7);
       assert.equal(await store.tokensUsed(agent, '2026-11-27'), 150);
       assert.equal(await store.tokensUsed(agent, '2026-11-28'), 7);
+    } finally {
+      await store.close();
+    }
+  });
+}
+
+for (const [name, make] of [
+  ['memory', async () => memoryStore()],
+  ['postgres', async () => (await migrate(pgUrl!), postgresStore(pgUrl!))],
+] as const) {
+  test(`${name} store: agents seed once, then saves win`, { skip: name === 'postgres' && !pgUrl && 'set TEST_DATABASE_URL' }, async () => {
+    const store: Store = await make();
+    try {
+      const id = `t-${randomUUID().slice(0, 8)}`;
+      const journey = parseJourney(JSON.parse(await readFile(new URL('../agents/demo/journeys/import-contacts.json', import.meta.url), 'utf8')));
+      const agent = parseAgent(id, { name: 'Test', enabled: true, allowed_domains: ['x.test'], system_md: 'Be nice.' });
+      agent.journeys.set(journey.journey_id, journey);
+      await store.seedAgents(new Map([[id, agent]]));
+      assert.equal((await store.loadAgents()).get(id)?.systemMd, 'Be nice.');
+
+      await store.saveAgent({ ...agent, systemMd: 'Be brief.' });
+      await store.seedAgents(new Map([[id, agent]])); // a redeploy must not undo the dashboard's edit
+      const loaded = (await store.loadAgents()).get(id)!;
+      assert.equal(loaded.systemMd, 'Be brief.');
+      assert.deepEqual([...loaded.journeys.keys()], ['import-contacts']);
+
+      await store.saveJourney(id, { ...journey, title: 'Edited' });
+      assert.equal((await store.loadAgents()).get(id)!.journeys.get('import-contacts')!.title, 'Edited');
+      await store.deleteJourney(id, 'import-contacts');
+      assert.equal((await store.loadAgents()).get(id)!.journeys.size, 0);
     } finally {
       await store.close();
     }

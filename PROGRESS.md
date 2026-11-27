@@ -88,6 +88,15 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [ ] Railway: add `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to the service variables and redeploy.
 - [ ] Rest of Phase 1: login and workspaces (decision #9), agents and journeys in the database, error tracking.
 
+### Slice 8: dashboard, first version (plan Phase 5, without login)
+
+- [x] Agents and walkthroughs in Postgres (`002_agents.sql`); agent folders seed the store at startup and never overwrite what it has. Same `parseAgent()` validation for files, database rows and the dashboard.
+- [x] Admin API `/admin/v1` (list, get, create/replace agents; save/delete walkthroughs), off without `ADMIN_TOKEN`, token compared in constant time, 120 requests/min per IP, 256 KB bodies. Each walkthrough save bumps its version.
+- [x] `apps/dashboard` (React 19, Vite 8, no component library): token gate, agent rail, Instructions (`system.md`), Settings (name, websites, limits), kill switch with in-page confirm, Walkthroughs drawn as a route (narration, visitor-only step, if missing), Embed snippet, new agent. Light and dark, works at phone width. Served by the API at `/dashboard` with a strict CSP.
+- [x] Tests: admin API unit test; store tests for agents (memory, and Postgres on a throwaway Neon branch, since deleted); 3 Playwright tests (wrong token, step edit is live with a new version, kill switch). Totals: 29 unit (+3 with a database), 14 e2e.
+- [ ] Railway: set `ADMIN_TOKEN`, push, redeploy; then open `/dashboard`.
+- [ ] Next for the dashboard: test chat, draft/publish/rollback with the replay gate (plan 5.7), login (decision #9).
+
 ## Demo on vaibhav0509.com: what's left
 
 1. **Record your own walkthroughs** with `npm run record` (needs you at the keyboard; I can't drive the headed browser for you).
@@ -125,9 +134,10 @@ Recommended order:
 
 `grep -rn "shortcut:" packages apps scripts` lists them. Today:
 
-- `server/agents.ts`: agents are files; editing a file = publishing it.
 - `server/server.ts`: per-minute rate-limit windows in memory, per instance; move to the store before running more than one replica.
 - `server/store.ts`: expired sessions are deleted when a new chat starts; move to a scheduled job if traffic grows.
+- `server/server.ts`: one shared `ADMIN_TOKEN` instead of login; dashboard saves go live at once (no draft/publish) and the last save wins if two tabs edit the same thing.
+- `server/main.ts`: agent folders only seed new agents and walkthroughs; `npm run replay -- --publish` writes a file, which reaches a database-backed server only for a new walkthrough id.
 - `server/chat.ts`: keyword candidate matching; history = last 10 turns, no summary.
 - `widget/chat.ts`: chat session in memory; a page load starts a new chat.
 - `widget/player.ts`: resume timeout fixed at 30 min; Go to URL same origin only.

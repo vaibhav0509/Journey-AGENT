@@ -29,6 +29,14 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 - Schema changes: a new numbered file in `apps/server/migrations/`, never an edit to an applied one. Run the Postgres tests on a throwaway Neon branch (`TEST_DATABASE_URL`), never on `production`.
 - Unit tests and e2e use the memory store; they must not need a database.
 
+## Dashboard
+
+- `apps/dashboard` is React + Vite with no component library yet (plan decision #1). It talks only to `/admin/v1` in `apps/server/src/server.ts`; shapes in `apps/dashboard/src/api.ts` mirror `agentSettings()` and the step format.
+- Every admin write is validated on the server with the same `parseAgent()` / `parseJourney()` as files. Never trust the dashboard to validate.
+- `/admin/v1` is off unless `ADMIN_TOKEN` is set, and every request needs it. This is a stopgap for login (decision #9), not a replacement.
+- Saving a walkthrough always raises its version (resume safety). Keep the kill switch's in-page confirm; no browser dialogs.
+- e2e tests for the dashboard change only the `vaibhav` agent; the widget tests use `demo` in parallel.
+
 ## Recorder
 
 - Selectors are chosen in `packages/recorder/src/selectors.ts` with the widget's own `query()` (`@journey-agent/widget/finder`), and replay finds elements with the widget's `findStep()`. Keep it that way: a selector the widget can't play must never be saved.
@@ -47,6 +55,7 @@ npm run llm:check  # one real call with the model in .env (manual, costs tokens)
 npm run record -- <url> --agent <id> --journey <id>   # record a walkthrough (opens Chrome)
 npm run replay -- --agent <id> --journey <id> [--publish | --published]
 npm run try -- <url> --agent <id> [--position left]   # try an agent on a real site
+npm run dashboard  # dashboard dev server :5173 (needs the API with ADMIN_TOKEN)
 ```
 
 All three checks must pass before you call a change done. CI (`.github/workflows/ci.yml`) runs the same.

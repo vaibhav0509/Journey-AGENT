@@ -1,5 +1,7 @@
-// Chat sessions and daily token use. Postgres when DATABASE_URL is set (survives redeploys), memory otherwise (tests, local dev).
+// Agents, journeys, chat sessions and daily token use. Postgres when DATABASE_URL is set (survives redeploys), memory otherwise (tests, local dev).
 import pg from 'pg';
+import { parseJourney, type JourneyVersion } from '@journey-agent/step-format';
+import { agentSettings, parseAgent, type Agent } from './agents.ts';
 import type { Turn } from './chat.ts';
 
 export interface Session {
@@ -20,6 +22,13 @@ export interface Store {
   unlockSession(token: string, turn?: Turn): Promise<void>;
   tokensUsed(agentId: string, day: string): Promise<number>;
   addTokens(agentId: string, day: string, tokens: number): Promise<void>;
+  /** Adds agents and journeys the store doesn't have yet; never overwrites (the dashboard owns them once stored). */
+  seedAgents(agents: Map<string, Agent>): Promise<void>;
+  loadAgents(): Promise<Map<string, Agent>>;
+  /** Settings only; journeys are saved one by one. */
+  saveAgent(agent: Agent): Promise<void>;
+  saveJourney(agentId: string, journey: JourneyVersion): Promise<void>;
+  deleteJourney(agentId: string, journeyId: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -28,6 +37,7 @@ const MAX_MEMORY_SESSIONS = 10_000;
 export function memoryStore(now = Date.now): Store {
   const sessions = new Map<string, Session & { busy: boolean }>();
   const daily = new Map<string, number>();
+  const agents = new Map<string, Agent>();
   return {
     async createSession(token, session) {
       for (const [k, s] of sessions) if (s.expiresAt <= now() && !s.busy) sessions.delete(k);
@@ -58,6 +68,25 @@ export function memoryStore(now = Date.now): Store {
     },
     async addTokens(agentId, day, tokens) {
       daily.set(`${agentId}:${day}`, (daily.get(`${agentId}:${day}`) ?? 0) + tokens);
+    },
+    async seedAgents(seed) {
+      for (const [id, a] of seed) {
+        const stored = agents.get(id);
+        if (!stored) agents.set(id, { ...a, journeys: new Map(a.journeys) });
+        else for (const [jid, j] of a.journeys) if (!stored.journeys.has(jid)) stored.journeys.set(jid, j);
+      }
+    },
+    async loadAgents() {
+      return new Map([...agents].map(([id, a]) => [id, { ...a, journeys: new Map(a.journeys) }]));
+    },
+    async saveAgent(agent) {
+      agents.set(agent.id, { ...agent, journeys: new Map(agents.get(agent.id)?.journeys) });
+    },
+    async saveJourney(agentId, journey) {
+      agents.get(agentId)?.journeys.set(journey.journey_id, journey);
+    },
+    async deleteJourney(agentId, journeyId) {
+      agents.get(agentId)?.journeys.delete(journeyId);
     },
     async close() {},
   };
@@ -105,6 +134,38 @@ export function postgresStore(connectionString: string): Store {
         'INSERT INTO daily_tokens (agent_id, day, tokens) VALUES ($1, $2, $3) ON CONFLICT (agent_id, day) DO UPDATE SET tokens = daily_tokens.tokens + EXCLUDED.tokens',
         [agentId, day, tokens],
       );
+    },
+    async seedAgents(seed) {
+      for (const [id, a] of seed) {
+        await pool.query('INSERT INTO agents (id, settings) VALUES ($1, $2) ON CONFLICT DO NOTHING', [id, agentSettings(a)]);
+        for (const j of a.journeys.values()) {
+          await pool.query('INSERT INTO journeys (agent_id, journey_id, body) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [id, j.journey_id, j]);
+        }
+      }
+    },
+    async loadAgents() {
+      const agents = new Map<string, Agent>();
+      // Re-validated: a bad row stops startup with its name, like a bad agent folder.
+      for (const r of (await pool.query('SELECT id, settings FROM agents ORDER BY id')).rows) agents.set(r.id, parseAgent(r.id, r.settings));
+      for (const r of (await pool.query('SELECT agent_id, body FROM journeys ORDER BY agent_id, journey_id')).rows) {
+        agents.get(r.agent_id)?.journeys.set(r.body.journey_id, parseJourney(r.body));
+      }
+      return agents;
+    },
+    async saveAgent(agent) {
+      await pool.query(
+        'INSERT INTO agents (id, settings) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now()',
+        [agent.id, agentSettings(agent)],
+      );
+    },
+    async saveJourney(agentId, journey) {
+      await pool.query(
+        'INSERT INTO journeys (agent_id, journey_id, body) VALUES ($1, $2, $3) ON CONFLICT (agent_id, journey_id) DO UPDATE SET body = EXCLUDED.body, updated_at = now()',
+        [agentId, journey.journey_id, journey],
+      );
+    },
+    async deleteJourney(agentId, journeyId) {
+      await pool.query('DELETE FROM journeys WHERE agent_id = $1 AND journey_id = $2', [agentId, journeyId]);
     },
     close: () => pool.end(),
   };

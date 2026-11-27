@@ -12,7 +12,7 @@ export default defineConfig({
       command: 'node apps/server/src/main.ts',
       url: 'http://localhost:8787/health',
       reuseExistingServer,
-      env: { LLM_BASE_URL: 'http://localhost:4174/v1', LLM_API_KEY: '', LLM_MODEL: 'mock', DATABASE_URL: '' }, // memory store, never a real database
+      env: { LLM_BASE_URL: 'http://localhost:4174/v1', LLM_API_KEY: '', LLM_MODEL: 'mock', DATABASE_URL: '', ADMIN_TOKEN: 'e2e-admin-token-0123456789abcdef0123' }, // memory store, never a real database
     },
     { command: 'node scripts/serve.mjs', url: 'http://localhost:4173', reuseExistingServer },
   ],
