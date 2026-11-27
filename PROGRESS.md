@@ -50,13 +50,48 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] `scripts/mock-llm.mjs` (fake model), `npm run dev:mock` / `npm run dev`, API restarts when agent files change.
 - [x] Tests: 11 server unit tests (sessions, origins, offers, invalid tool calls, limits, caps, errors, kill switch, prompt order), 2 new Playwright chat tests. Totals: 25 unit, 7 e2e.
 
+### Slice 4: agent on vaibhav0509.com, injected (demo step 1)
+
+- [x] Site checked in a real browser: Next.js on Vercel, no Content-Security-Policy, stable anchors `#work` and `#contact`, clear button labels; no `data-testid`s.
+- [x] Agent `vaibhav`: `system.md` written only from the site's own text (please review and edit), allowed on `www.vaibhav0509.com` and `vaibhav0509.com`.
+- [x] Walkthroughs: `see-work` (3 steps), `try-editor-demo` (3 steps, reset is destructive), `contact` (3 steps).
+- [x] `npm run try -- <url> --agent <id>`: opens the real site with the widget injected and the local API behind it.
+- [x] Widget: `data-position="left"` (the site's mascot uses the bottom-right corner); settings can also come from `window.JourneyAgentConfig`; Send is disabled while a reply streams (a second question was silently dropped before).
+- [x] Verified on the live site with the real model (2026-11-27): a question about Vaibhav got a correct text answer; "show me his best project" and "try the editor demo" got offers; `see-work` played all 3 steps; "Do it for me" on the editor demo added a block and stopped at reset. Replies took 2–5 s, about 1,200–1,400 input tokens each.
+- [ ] Not verified: the `contact` walkthrough end to end, mobile width on the site.
+
+### Slice 5: recorder, local sandbox (plan Phase 4, section 5.4)
+
+- [x] `npm run record`: opens any site in Chrome with a recording bar (Pause, Undo last, Finish) and a hover trace showing the selector that would be saved and whether it is unique.
+- [x] Captures clicks (on the real button/link, not the inner span), typed fields and Enter. Typed values, password and payment fields are never recorded; typed steps become `ask_visitor`.
+- [x] Selectors best first: test id, id (generated ids skipped), role + name, visible text, link target, CSS path; each must match exactly one element; up to 3 fallbacks. Chosen with the widget's own `query()`.
+- [x] Destructive pre-flag by keyword (send, delete, pay, confirm, reset, …), URL patterns with ids turned into `*`, page language, default narrations.
+- [x] Drafts saved to `agents/<id>/drafts/` (the server never serves drafts), version = published + 1, validated with `parseJourney`. New optional `start_url` in the journey format.
+- [x] `npm run replay`: plays a draft or published journey with the widget's `findStep()`, reports per step (main or fallback selector, time), never performs destructive steps, stops at a failed `stop` step, exit code 1 on failure. `--publish` writes the journey only when replay passed.
+- [x] Verified on vaibhav0509.com (2026-11-27): all 3 published walkthroughs replay cleanly (including `contact`, not checked before); a scripted recording there chose role + name selectors with fallbacks, pre-flagged reset as destructive, and replayed cleanly.
+- [x] 4 Playwright tests: recording output and privacy (no values, no password fields), Pause/Undo/Finish, replay pass, fallback and failure reporting.
+
+### Slice 6: ready to deploy on Railway (demo step 3, partly)
+
+- [x] `Dockerfile` (Node 24, builds the widget, prunes dev dependencies) and `.dockerignore` (keeps `.env` and drafts out of the image). Same pattern as the RAG-Assistant backend on Railway.
+- [x] The API serves the built widget at `GET /widget.js` (per-IP limit, 5 min cache), so one Railway service is the whole backend.
+- [x] `TRUST_PROXY=1`: rate limits use `X-Real-IP`, which Railway sets to the visitor's IP. Without it all visitors behind the proxy would share one limit. Unit test covers trusted and untrusted.
+- [x] Checked by running the image steps on a clean copy (Docker was not running): `/health`, `/widget.js` and per-visitor limits work. The image itself has not been built.
+- [ ] Deploy on Railway, set variables, add the script tag to the site (see README "Deploy").
+
+## Demo on vaibhav0509.com: what's left
+
+1. **Record your own walkthroughs** with `npm run record` (needs you at the keyboard; I can't drive the headed browser for you).
+2. **Go live (step 3):** deploy on Railway (README "Deploy"), one replica, then add the script tag to the site. Consider a paid or fallback model for rate limits.
+3. **On the site's side (optional):** add `data-testid` to the elements walkthroughs use, so they survive redesigns.
+
 ## Next
 
 Recommended order:
 
 1. **Phase 1 foundations:** Postgres + migrations, login + workspaces, environments, error tracking. Moves sessions, counters, agents and journeys out of memory and files. Decide plan section 8 #5 (database) and #9 (auth) first.
 2. **Rest of Phase 3:** step telemetry endpoint (`/events`), cost per message (needs model prices), allowed model list per agent, eval runner (question → expected journey) as the publish gate.
-3. **Phase 4 recorder (local sandbox):** Playwright CLI started from the dashboard with a short-lived token, hover trace, selector ranking, masked screenshots, saves drafts.
+3. **Rest of Phase 4:** start the recorder from the dashboard with a short-lived token (today it is a CLI), masked step screenshots, scheduled replays with alerts (plan 5.8).
 4. **Phase 5 dashboard:** agents, `system.md` editor, journeys editor, draft/publish/rollback with eval and replay gate, kill switch, limits, embed snippet, test chat.
 5. **Phase 6 knowledge** (`search_knowledge` tool, embeddings, which also replaces keyword candidate matching), **Phase 7 launch readiness**, then remote sandbox and Brevo.
 
@@ -70,7 +105,9 @@ Recommended order:
 | Versioned journey URLs (`/versions/{v}`) | Files have one version; the widget already pins the version it started with | Phase 1 database |
 | Draft vs published, rollback, audit log | Needs the database and dashboard | Phases 1 and 5 |
 | Signed tokens | Tokens are random and checked against server memory, which is as safe; signing matters once there are several instances | Phase 1 / several instances |
-| Fingerprint matching | Recorder doesn't store fingerprints yet | Phase 4 |
+| Fingerprint matching | Selectors + fallbacks cover the sites so far; fingerprints matter once a UI changes under a published journey | When replays start failing |
+| Step screenshots (masked) | Nobody views them until the dashboard's journey editor exists | Phase 5 |
+| Recording drags, hovers-only, iframes | Not needed on the demo sites; the widget can only point at drags anyway | When a journey needs them |
 | Versioned widget URLs + SRI | No CDN yet | Phase 5/7 |
 | Step `condition` field (plan 6) | Its meaning for `if_not_visible` is unclear; `on_fail: continue` covers optional steps | Decide with the recorder |
 | E2E test for the kill switch in the browser | Covered by server tests; the browser side is a single early return | If it regresses |
@@ -81,7 +118,6 @@ Recommended order:
 
 - `server/agents.ts`: agents are files; editing a file = publishing it.
 - `server/server.ts`: sessions and rate/cap counters in memory, one instance; restart resets them.
-- `server/server.ts`: client IP from the socket; behind a proxy use the forwarded address.
 - `server/chat.ts`: keyword candidate matching; history = last 10 turns, no summary.
 - `widget/chat.ts`: chat session in memory; a page load starts a new chat.
 - `widget/player.ts`: resume timeout fixed at 30 min; Go to URL same origin only.

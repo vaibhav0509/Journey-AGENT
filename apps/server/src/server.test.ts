@@ -172,6 +172,29 @@ test('config and journey endpoints, with the kill switch', async () => {
   assert.equal((await fetch(`${base}/v1/agents/shop/journeys/nope`)).status, 404);
 });
 
+test('per-IP limit uses X-Real-IP only behind a trusted proxy; /widget.js is served', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agents-'));
+  await writeAgent(dir, 'tiny', { limits: { requests_per_minute_per_ip: 1 } });
+  const agents = await loadAgents(dir);
+  const llmConfig = { baseUrl: 'http://localhost:1/v1', apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 };
+  for (const trustProxy of [true, false]) {
+    const app = createApp({ agents, llm: llmConfig, log: () => {}, trustProxy, widgetJs: 'window.w=1' });
+    await new Promise<void>((r) => app.listen(0, r));
+    const url = `http://localhost:${(app.address() as AddressInfo).port}`;
+    const startAs = (ip: string) =>
+      fetch(`${url}/v1/chat/start`, { method: 'POST', headers: { origin: ORIGIN, 'x-real-ip': ip }, body: JSON.stringify({ agent_id: 'tiny' }) });
+    assert.equal((await startAs('1.1.1.1')).status, 200);
+    assert.equal((await startAs('1.1.1.1')).status, 429);
+    // Trusted: a different visitor has their own limit. Untrusted: the header is ignored, so it is the same client.
+    assert.equal((await startAs('2.2.2.2')).status, trustProxy ? 200 : 429);
+    const widget = await fetch(`${url}/widget.js`);
+    assert.equal(widget.headers.get('content-type'), 'text/javascript; charset=utf-8');
+    assert.equal(await widget.text(), 'window.w=1');
+    app.close();
+  }
+  assert.equal((await fetch(`${base}/widget.js`)).status, 404); // no widget passed
+});
+
 test('pickCandidates ranks by overlap with the question', async () => {
   const agents = await loadAgents(join(new URL('../agents', import.meta.url).pathname));
   const demo = agents.get('demo')!;

@@ -10,14 +10,17 @@
     "apps/server"
   ],
   "scripts": {
-    "build": "npm run build -w @journey-agent/widget",
+    "build": "npm run build -w @journey-agent/widget -w @journey-agent/recorder",
     "dev": "npm run build && node scripts/dev.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test \"packages/*/src/**/*.test.ts\" \"apps/*/src/**/*.test.ts\"",
     "e2e": "npm run build && playwright test",
     "llm:check": "node --env-file-if-exists=.env packages/llm/src/check.ts",
     "server": "node --env-file-if-exists=.env apps/server/src/main.ts",
-    "dev:mock": "npm run build && node scripts/dev.mjs --mock"
+    "dev:mock": "npm run build && node scripts/dev.mjs --mock",
+    "try": "npm run build && node scripts/try-site.mjs",
+    "record": "npm run build && node packages/recorder/src/cli.ts record",
+    "replay": "npm run build && node packages/recorder/src/cli.ts replay"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",

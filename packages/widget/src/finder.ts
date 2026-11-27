@@ -8,7 +8,7 @@ const TAG_ROLES: Record<string, string> = {
   H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
 };
 
-function roleOf(el: Element): string | null {
+export function roleOf(el: Element): string | null {
   const explicit = el.getAttribute('role');
   if (explicit) return explicit.trim().split(/\s+/)[0];
   if (el instanceof HTMLAnchorElement) return el.hasAttribute('href') ? 'link' : null;
@@ -20,9 +20,9 @@ function roleOf(el: Element): string | null {
   return TAG_ROLES[el.tagName] ?? null;
 }
 
-const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+export const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
 
-function nameOf(el: Element): string {
+export function nameOf(el: Element): string {
   const label = el.getAttribute('aria-label');
   if (label) return norm(label);
   const ids = el.getAttribute('aria-labelledby');

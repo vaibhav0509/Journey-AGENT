@@ -1,0 +1,12 @@
+{
+  "name": "@journey-agent/recorder",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/page.ts --bundle --format=iife --target=es2020 --outfile=dist/recorder.js && esbuild src/replay-page.ts --bundle --format=iife --target=es2020 --outfile=dist/replay.js"
+  },
+  "dependencies": {
+    "@journey-agent/step-format": "*",
+    "@journey-agent/widget": "*"
+  }
+}

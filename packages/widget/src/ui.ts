@@ -32,6 +32,7 @@ const CSS = `
 .offer{border:1px solid #3346d3;border-radius:10px;padding:10px;background:#e7eafc;display:flex;flex-direction:column;gap:6px}
 .panel form{display:flex;gap:6px;padding:8px;border-top:1px solid #d9dde5}
 .panel input{flex:1;min-width:0;border:1px solid #d9dde5;border-radius:6px;padding:7px 9px}
+:host([data-position=left]) :is(.corner,.launcher,.panel){left:16px;right:auto}
 .title{font-weight:600}
 .meta{font-size:12px;color:#5b6372}
 [hidden]{display:none!important}
@@ -66,7 +67,8 @@ export class Ui {
   private bubble: HTMLElement | null = null;
   private frame = 0;
 
-  constructor() {
+  constructor(position: 'left' | 'right' = 'right') {
+    this.host.dataset.position = position;
     const root = this.host.attachShadow({ mode: 'open' });
     this.live.setAttribute('aria-live', 'polite');
     root.append(h('style', { textContent: CSS }), this.live, this.dock, this.layer);

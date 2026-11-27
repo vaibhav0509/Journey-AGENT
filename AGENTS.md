@@ -22,6 +22,12 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 - The model can only answer or call `run_journey`. Any new tool must also only show something to the visitor; anything that acts needs a visitor click in the widget.
 - Agent folders (`apps/server/agents/<id>/`) are validated at startup by `loadAgents()`: a bad agent stops the server with a message naming the file.
 
+## Recorder
+
+- Selectors are chosen in `packages/recorder/src/selectors.ts` with the widget's own `query()` (`@journey-agent/widget/finder`), and replay finds elements with the widget's `findStep()`. Keep it that way: a selector the widget can't play must never be saved.
+- Never record typed values, password fields or payment fields. Typed steps get `value_source: ask_visitor`.
+- Replay never performs destructive steps; it only checks they can be found. `--publish` only writes a journey whose replay passed.
+
 ## Commands
 
 ```sh
@@ -31,6 +37,9 @@ npm run typecheck
 npm test           # node:test, packages/*/src and apps/*/src
 npm run e2e        # build + Playwright (starts fake model, API, demo site)
 npm run llm:check  # one real call with the model in .env (manual, costs tokens)
+npm run record -- <url> --agent <id> --journey <id>   # record a walkthrough (opens Chrome)
+npm run replay -- --agent <id> --journey <id> [--publish | --published]
+npm run try -- <url> --agent <id> [--position left]   # try an agent on a real site
 ```
 
 All three checks must pass before you call a change done. CI (`.github/workflows/ci.yml`) runs the same.

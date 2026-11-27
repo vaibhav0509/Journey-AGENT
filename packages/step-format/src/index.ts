@@ -32,6 +32,8 @@ export interface JourneyVersion {
   description: string;
   intents: string[];
   locale: string;
+  /** Page the recording started on; replay opens it first. The widget ignores it (visitors are already on the site). */
+  start_url?: string;
   steps: Step[];
 }
 
@@ -52,8 +54,16 @@ export function parseJourney(data: unknown): JourneyVersion {
     description: j.description === undefined ? '' : str(j.description, 'description', true),
     intents: j.intents === undefined ? [] : arr(j.intents, 'intents').map((v, i) => str(v, `intents[${i}]`)),
     locale: j.locale === undefined ? 'en' : str(j.locale, 'locale'),
+    ...(j.start_url === undefined ? {} : { start_url: safeUrl(j.start_url, 'start_url') }),
     steps,
   };
+}
+
+/** A path ("/x", not "//host") or http(s) only: refuses javascript:, data: and protocol-relative URLs. */
+function safeUrl(v: unknown, p: string): string {
+  const url = str(v, p);
+  if (!/^(\/(?![/\\])|https?:\/\/)/i.test(url)) throw new JourneyError(`${p}: must be a path or an http(s) URL`);
+  return url;
 }
 
 function parseStep(data: unknown, p: string): Step {
@@ -76,12 +86,7 @@ function parseStep(data: unknown, p: string): Step {
     timeout_ms: s.timeout_ms === undefined ? DEFAULT_TIMEOUT_MS : int(s.timeout_ms, `${p}.timeout_ms`, 0, MAX_TIMEOUT_MS),
   };
   if (type === 'press') step.key = str(s.key, `${p}.key`);
-  if (type === 'goto') {
-    const url = str(s.url, `${p}.url`);
-    // A path ("/x", not "//host") or http(s) only: refuses javascript:, data: and protocol-relative URLs.
-    if (!/^(\/(?![/\\])|https?:\/\/)/i.test(url)) throw new JourneyError(`${p}.url: must be a path or an http(s) URL`);
-    step.url = url;
-  }
+  if (type === 'goto') step.url = safeUrl(s.url, `${p}.url`);
   return step;
 }
 

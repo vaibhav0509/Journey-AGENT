@@ -7,5 +7,8 @@
   },
   "dependencies": {
     "@journey-agent/step-format": "*"
+  },
+  "exports": {
+    "./finder": "./src/finder.ts"
   }
 }

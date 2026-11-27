@@ -23,6 +23,7 @@ export class Chat {
   private readonly log: HTMLElement;
   private readonly input: HTMLInputElement;
   private readonly launcher: HTMLButtonElement;
+  private readonly sendButton: HTMLButtonElement;
   // shortcut: the session lives in memory, so a page load starts a new chat; keep it in sessionStorage if visitors need continuity
   private token: string | null = null;
   private busy = false;
@@ -35,7 +36,8 @@ export class Chat {
     this.log = h('div', { className: 'log' });
     this.log.setAttribute('role', 'log');
     this.log.setAttribute('aria-live', 'polite');
-    const form = h('form', {}, this.input, h('button', { type: 'submit', className: 'primary', textContent: 'Send' }));
+    this.sendButton = h('button', { type: 'submit', className: 'primary', textContent: 'Send' });
+    const form = h('form', {}, this.input, this.sendButton);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       void this.send();
@@ -67,7 +69,7 @@ export class Chat {
   private async send() {
     const text = this.input.value.trim();
     if (!text || this.busy) return;
-    this.busy = true;
+    this.busy = this.sendButton.disabled = true; // one reply at a time, and the visitor can see it
     this.input.value = '';
     this.bubble('user', text);
     const reply = this.bubble('bot', '…');
@@ -92,7 +94,7 @@ export class Chat {
     } catch {
       reply.textContent = FAILED_TEXT;
     } finally {
-      this.busy = false;
+      this.busy = this.sendButton.disabled = false;
     }
   }
 

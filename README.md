@@ -16,12 +16,13 @@ Humans record what to do and where, the LLM picks which recording fits, code pla
 | `packages/llm` | Server-side LLM connection: one OpenAI-compatible client for cloud models and Ollama, streaming, tool calls, timeout, retry, fallback model |
 | `apps/server` | Chat backend (public API for the widget): sessions, limits, streamed replies, `run_journey` offers, journeys, kill switch |
 | `apps/server/agents/<id>/` | One folder per agent: `agent.json` (settings), `system.md` (its instructions), `journeys/*.json` |
+| `packages/recorder` | Recorder (local sandbox): records walkthroughs on any site in Chrome, replays them, publishes drafts that pass |
 | `packages/widget` | The embed script: chat panel, offer card, guide mode, "Do it for me", element finder. Builds to one file, `dist/widget.js` |
 | `apps/demo-site` | A small static "demo shop" used to try and test the widget |
 | `scripts/` | `serve.mjs` (demo site), `dev.mjs` (runs everything), `mock-llm.mjs` (fake model for dev and tests) |
 | `e2e/` | Playwright tests on the demo site |
 
-Not built yet: database, dashboard, recorder, knowledge. See [PROGRESS.md](PROGRESS.md).
+Not built yet: database, dashboard, knowledge. Hosting: `Dockerfile` for Railway, not deployed yet. See [PROGRESS.md](PROGRESS.md).
 
 ## Run it
 
@@ -34,6 +35,44 @@ npm run dev        # same, but with the real model from .env
 ```
 
 Open http://localhost:4173, click the **?** button and ask "How do I import contacts?". With `dev:mock` the replies come from the fake model.
+
+## Record a walkthrough
+
+```sh
+npm run record -- https://www.vaibhav0509.com --agent vaibhav --journey contact-me --title "How to contact Vaibhav" --intents "contact, email"
+```
+
+Chrome opens the site with a recording bar (Pause, Undo last, Finish). Hovering outlines an element and shows the selector that would be saved and whether it matches only that element. Clicks, typed fields and Enter become steps; typed values and password or payment fields are never recorded; buttons like send, delete, pay, confirm or reset are pre-flagged destructive. Finish saves a draft in `apps/server/agents/<agent>/drafts/<journey>.json`. Use a test account, never one with real customer data.
+
+Then edit the draft (narrations, intents, destructive flags) and check it:
+
+```sh
+npm run replay -- --agent vaibhav --journey contact-me            # plays the draft on the real site, step by step
+npm run replay -- --agent vaibhav --journey contact-me --publish  # publishes only if every step passes
+npm run replay -- --agent vaibhav --journey see-work --published  # re-check a live walkthrough after a site change
+```
+
+Replay uses the widget's own element finder, reports which selector matched (a fallback means the main one broke), and never performs destructive steps, only finds them.
+
+## Try an agent on a real website
+
+```sh
+npm run try -- https://www.vaibhav0509.com --agent vaibhav --position left
+```
+
+Opens the site in Chrome with the widget injected and starts the local API (real model from `.env`; add `--mock` for the fake one). The site itself is not changed and nobody else sees the widget. The agent's `allowed_domains` must include the site's hostname. Chrome blocks public sites from calling `localhost`, so the runner grants that permission for this site only; real visitors need a hosted HTTPS API (see PROGRESS.md).
+
+## Deploy (Railway)
+
+The root `Dockerfile` builds one image: the API, which also serves the widget at `/widget.js`. Same pattern as any Docker host.
+
+1. New Railway project → deploy from the GitHub repo. Railway builds the `Dockerfile` it finds at the root.
+2. Variables: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (copy from your `.env`; never commit it), and `TRUST_PROXY=1`. Railway sets `PORT`.
+3. Settings → Networking → generate a domain. Check `https://<domain>/health` returns `{"ok":true}`.
+4. Keep **one replica**: sessions and limits are in memory.
+5. On the site: `<script src="https://<domain>/widget.js" data-api="https://<domain>" data-agent="vaibhav" data-position="left" async></script>`. The site's hostname must be in the agent's `allowed_domains`.
+
+`TRUST_PROXY=1` makes rate limits use `X-Real-IP`, which Railway's proxy sets to the visitor's IP ([Railway: specs and limits](https://docs.railway.com/networking/public-networking/specs-and-limits)). Without it every visitor shares the proxy's limit. Never set it where clients reach the server directly, or they can fake their IP.
 
 ## LLM settings
 
@@ -67,12 +106,15 @@ The server builds the prompt as: `system.md`, then fixed **platform rules** (in 
 | `GET /v1/agents/{id}/config` | `{enabled, name}`; the widget renders nothing when disabled |
 | `GET /v1/agents/{id}/journeys/{journey_id}` | The published journey |
 | `GET /health` | `{ok: true}` |
+| `GET /widget.js` | The built widget (when `packages/widget/dist/widget.js` exists) |
 
 ## Embed
 
 ```html
-<script src="https://<widget host>/widget.js" data-api="https://<api host>" data-agent="<agent id>" async></script>
+<script src="https://<widget host>/widget.js" data-api="https://<api host>" data-agent="<agent id>" data-position="left" async></script>
 ```
+
+`data-position` (`right` by default, or `left`) picks the corner for the chat button. Without a script tag (tag managers), set `window.JourneyAgentConfig = { api, agent, position }` before the script runs.
 
 Host API: `JourneyAgent.startJourney(id)` (shows the offer only), `JourneyAgent.dismiss()`.
 

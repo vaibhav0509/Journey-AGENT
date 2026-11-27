@@ -1,0 +1,44 @@
+{
+  "journey_id": "try-editor-demo",
+  "version": 1,
+  "title": "Try the drag-and-drop editor demo",
+  "description": "Add a block to the live email editor demo, then reset it.",
+  "intents": [
+    "try the demo",
+    "editor demo",
+    "drag and drop",
+    "interactive demo",
+    "email editor"
+  ],
+  "locale": "en",
+  "start_url": "https://www.vaibhav0509.com/",
+  "steps": [
+    {
+      "id": "add-heading",
+      "type": "click",
+      "selector": "role=button[name=\"Heading\"]",
+      "fallback_selectors": [
+        "text=\"Heading\""
+      ],
+      "url_pattern": "/",
+      "narration": "Click Heading to add a heading block to the draft.",
+      "destructive": false
+    },
+    {
+      "id": "see-draft",
+      "type": "highlight",
+      "selector": "text=\"untitled.draft\"",
+      "url_pattern": "/",
+      "narration": "Your block is added and auto-saved. You can drag a block's handle to reorder it.",
+      "destructive": false
+    },
+    {
+      "id": "reset",
+      "type": "click",
+      "selector": "role=button[name=\"reset →\"]",
+      "url_pattern": "/",
+      "narration": "Click reset to put the demo back the way it was.",
+      "destructive": true
+    }
+  ]
+}

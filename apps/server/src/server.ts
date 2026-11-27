@@ -7,6 +7,7 @@ import { runTurn, type ServerEvent, type Turn } from './chat.ts';
 
 const SESSION_IDLE_MS = 30 * 60_000;
 const MAX_BODY_BYTES = 16 * 1024;
+const WIDGET_REQUESTS_PER_MINUTE = 60;
 const MAX_SESSIONS = 10_000; // shortcut: in-memory sessions and counters, one server instance; move to Postgres/Redis (plan section 8, #10)
 
 export const CAP_TEXT = 'The assistant is not available right now. Please try again later.';
@@ -26,6 +27,10 @@ export interface AppOptions {
   llm: LlmConfig;
   log?: (entry: Record<string, unknown>) => void;
   now?: () => number;
+  /** The built widget file, served at /widget.js so one host serves both. */
+  widgetJs?: string;
+  /** Behind a proxy that overwrites X-Real-IP (Railway does); never set it when clients reach the server directly, or they can fake their IP. */
+  trustProxy?: boolean;
 }
 
 class HttpError extends Error {
@@ -37,7 +42,7 @@ class HttpError extends Error {
   }
 }
 
-export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now }: AppOptions): Server {
+export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now, widgetJs, trustProxy = false }: AppOptions): Server {
   const sessions = new Map<string, Session>();
   const windows = new Map<string, { count: number; resetAt: number }>();
   const dailyTokens = new Map<string, { day: string; tokens: number }>();
@@ -62,7 +67,8 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
   const route = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://api');
     const origin = req.headers.origin;
-    const ip = req.socket.remoteAddress ?? 'unknown'; // shortcut: behind a proxy, read the forwarded address instead
+    const realIp = req.headers['x-real-ip'];
+    const ip = (trustProxy && typeof realIp === 'string' && realIp) || req.socket.remoteAddress || 'unknown';
 
     if (req.method === 'OPTIONS') {
       // Preflight can't name the agent; the real request checks the origin against it.
@@ -75,6 +81,12 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       return res.end();
     }
     if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true });
+    if (req.method === 'GET' && url.pathname === '/widget.js' && widgetJs) {
+      // Loaded by a script tag, so there is no origin to check; the per-IP limit still applies.
+      if (!allow(`ip:${ip}:widget`, WIDGET_REQUESTS_PER_MINUTE)) throw new HttpError(429, 'Too many requests');
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=300' });
+      return res.end(widgetJs);
+    }
 
     const agentPath = /^\/v1\/agents\/([^/]+)\/(config|journeys\/([^/]+))$/.exec(url.pathname);
     if (req.method === 'GET' && agentPath) {
