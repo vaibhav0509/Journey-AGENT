@@ -79,6 +79,15 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] Checked by running the image steps on a clean copy (Docker was not running): `/health`, `/widget.js` and per-visitor limits work. The image itself has not been built.
 - [ ] Deploy on Railway, set variables, add the script tag to the site (see README "Deploy").
 
+### Slice 7: database, part 1 (plan Phase 1, decision #5: Neon)
+
+- [x] Neon project linked (`neon.ts`, `.neon`), `DATABASE_URL` / `DATABASE_URL_UNPOOLED` in `.env`.
+- [x] `pg` driver, one pool; SQL migrations in `apps/server/migrations/`, applied at startup over the direct URL with an advisory lock (safe if two instances start).
+- [x] `Store` interface (`apps/server/src/store.ts`) with memory and Postgres versions: chat sessions (with turns and a busy lock that clears itself after 2 min if a reply crashed) and daily token totals. Redeploys no longer end chats or reset the daily cap.
+- [x] Tests: the same store checks run against memory always and Postgres with `TEST_DATABASE_URL` (passed on a throwaway Neon branch, since deleted). End to end on `production` (2026-11-27): chat, restart the API, same token continues and the model remembers the first question; rows checked in the database.
+- [ ] Railway: add `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to the service variables and redeploy.
+- [ ] Rest of Phase 1: login and workspaces (decision #9), agents and journeys in the database, error tracking.
+
 ## Demo on vaibhav0509.com: what's left
 
 1. **Record your own walkthroughs** with `npm run record` (needs you at the keyboard; I can't drive the headed browser for you).
@@ -117,7 +126,8 @@ Recommended order:
 `grep -rn "shortcut:" packages apps scripts` lists them. Today:
 
 - `server/agents.ts`: agents are files; editing a file = publishing it.
-- `server/server.ts`: sessions and rate/cap counters in memory, one instance; restart resets them.
+- `server/server.ts`: per-minute rate-limit windows in memory, per instance; move to the store before running more than one replica.
+- `server/store.ts`: expired sessions are deleted when a new chat starts; move to a scheduled job if traffic grows.
 - `server/chat.ts`: keyword candidate matching; history = last 10 turns, no summary.
 - `widget/chat.ts`: chat session in memory; a page load starts a new chat.
 - `widget/player.ts`: resume timeout fixed at 30 min; Go to URL same origin only.
@@ -128,6 +138,6 @@ Recommended order:
 ## Open decisions
 
 - Production model: the free OpenRouter model is fine for development; free models usually have tight rate limits, so choose a paid one before launch.
-- Plan section 8: #1 dashboard component library, #5 managed Postgres, #9 auth, #11 observability tools. (#3 backend: TypeScript on `node:http` so far; #6 LLM interface: OpenAI-compatible.)
+- Plan section 8: #1 dashboard component library, #9 auth, #11 observability tools. (#3 backend: TypeScript on `node:http` so far; #6 LLM interface: OpenAI-compatible.)
 - All values the plan marks "to set": the limits in `agent.json`, size budget, retention, eval threshold, mobile width, replay frequency.
 - Widget look: fixed neutral theme today; whether authors can set an accent colour is not in the plan.

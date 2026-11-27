@@ -4,6 +4,7 @@
   "type": "module",
   "dependencies": {
     "@journey-agent/llm": "*",
-    "@journey-agent/step-format": "*"
+    "@journey-agent/step-format": "*",
+    "pg": "8.23.1"
   }
 }

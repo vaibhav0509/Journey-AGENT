@@ -15,6 +15,7 @@ Humans record what to do and where, the LLM picks which recording fits, code pla
 | `packages/step-format` | The journey format (types + validator) shared by the recorder, the server and the widget |
 | `packages/llm` | Server-side LLM connection: one OpenAI-compatible client for cloud models and Ollama, streaming, tool calls, timeout, retry, fallback model |
 | `apps/server` | Chat backend (public API for the widget): sessions, limits, streamed replies, `run_journey` offers, journeys, kill switch |
+| `apps/server/migrations/` | Postgres schema, applied in order at API startup |
 | `apps/server/agents/<id>/` | One folder per agent: `agent.json` (settings), `system.md` (its instructions), `journeys/*.json` |
 | `packages/recorder` | Recorder (local sandbox): records walkthroughs on any site in Chrome, replays them, publishes drafts that pass |
 | `packages/widget` | The embed script: chat panel, offer card, guide mode, "Do it for me", element finder. Builds to one file, `dist/widget.js` |
@@ -22,7 +23,7 @@ Humans record what to do and where, the LLM picks which recording fits, code pla
 | `scripts/` | `serve.mjs` (demo site), `dev.mjs` (runs everything), `mock-llm.mjs` (fake model for dev and tests) |
 | `e2e/` | Playwright tests on the demo site |
 
-Not built yet: database, dashboard, knowledge. Hosting: `Dockerfile` for Railway, not deployed yet. See [PROGRESS.md](PROGRESS.md).
+Not built yet: login, dashboard, knowledge. Database: Neon Postgres for chat sessions and token totals. Hosting: Railway (`Dockerfile`). See [PROGRESS.md](PROGRESS.md).
 
 ## Run it
 
@@ -67,12 +68,28 @@ Opens the site in Chrome with the widget injected and starts the local API (real
 The root `Dockerfile` builds one image: the API, which also serves the widget at `/widget.js`. Same pattern as any Docker host.
 
 1. New Railway project → deploy from the GitHub repo. Railway builds the `Dockerfile` it finds at the root.
-2. Variables: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (copy from your `.env`; never commit it), and `TRUST_PROXY=1`. Railway sets `PORT`.
+2. Variables: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED` (copy from your `.env`; never commit it), and `TRUST_PROXY=1`. Railway sets `PORT`.
 3. Settings → Networking → generate a domain. Check `https://<domain>/health` returns `{"ok":true}`.
-4. Keep **one replica**: sessions and limits are in memory.
+4. Keep **one replica**: sessions are in Postgres, but the per-minute rate limits are still per instance.
 5. On the site: `<script src="https://<domain>/widget.js" data-api="https://<domain>" data-agent="vaibhav" data-position="left" async></script>`. The site's hostname must be in the agent's `allowed_domains`.
 
 `TRUST_PROXY=1` makes rate limits use `X-Real-IP`, which Railway's proxy sets to the visitor's IP ([Railway: specs and limits](https://docs.railway.com/networking/public-networking/specs-and-limits)). Without it every visitor shares the proxy's limit. Never set it where clients reach the server directly, or they can fake their IP.
+
+## Database (Neon Postgres)
+
+Chat sessions and daily token totals live in Postgres when `DATABASE_URL` is set, so a redeploy no longer ends open chats or resets the daily cap. Without it the API keeps them in memory (tests, quick local runs).
+
+```sh
+neon login && neon env pull   # writes DATABASE_URL (pooled) and DATABASE_URL_UNPOOLED (direct) into .env
+npm run server                # applies apps/server/migrations/*.sql, then logs "store: postgres"
+```
+
+Migrations are plain SQL files, applied once each, in name order, inside a transaction, over the direct URL. Add a new file (`002_….sql`); never edit an applied one. Test schema changes on a Neon branch first, not on `production`:
+
+```sh
+neon branches create --name my-test --expires-at <ISO date>
+TEST_DATABASE_URL="$(neon connection-string my-test)" npm test   # also runs the Postgres store tests
+```
 
 ## LLM settings
 

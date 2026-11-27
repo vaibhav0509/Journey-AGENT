@@ -23,8 +23,11 @@
     "replay": "npm run build && node packages/recorder/src/cli.ts replay"
   },
   "devDependencies": {
+    "@neon/config": "1.14.8",
+    "@neon/env": "2.1.11",
     "@playwright/test": "1.63.0",
     "@types/node": "22.18.8",
+    "@types/pg": "8.23.1",
     "esbuild": "0.25.10",
     "typescript": "5.9.3"
   },

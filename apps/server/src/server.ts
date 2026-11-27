@@ -4,29 +4,23 @@ import { randomBytes } from 'node:crypto';
 import type { LlmConfig } from '@journey-agent/llm';
 import { originAllowed, type Agent } from './agents.ts';
 import { runTurn, type ServerEvent, type Turn } from './chat.ts';
+import { memoryStore, type Store } from './store.ts';
 
 const SESSION_IDLE_MS = 30 * 60_000;
 const MAX_BODY_BYTES = 16 * 1024;
 const WIDGET_REQUESTS_PER_MINUTE = 60;
-const MAX_SESSIONS = 10_000; // shortcut: in-memory sessions and counters, one server instance; move to Postgres/Redis (plan section 8, #10)
 
 export const CAP_TEXT = 'The assistant is not available right now. Please try again later.';
 export const TURN_LIMIT_TEXT = 'This chat has reached its length limit. Reload the page to start a new one.';
 export const ERROR_TEXT = 'Sorry, something went wrong. Please try again.';
-
-interface Session {
-  agentId: string;
-  origin: string;
-  expiresAt: number;
-  turns: Turn[];
-  busy: boolean;
-}
 
 export interface AppOptions {
   agents: Map<string, Agent>;
   llm: LlmConfig;
   log?: (entry: Record<string, unknown>) => void;
   now?: () => number;
+  /** Sessions and token use; memory when omitted. */
+  store?: Store;
   /** The built widget file, served at /widget.js so one host serves both. */
   widgetJs?: string;
   /** Behind a proxy that overwrites X-Real-IP (Railway does); never set it when clients reach the server directly, or they can fake their IP. */
@@ -42,10 +36,9 @@ class HttpError extends Error {
   }
 }
 
-export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now, widgetJs, trustProxy = false }: AppOptions): Server {
-  const sessions = new Map<string, Session>();
+export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now, store = memoryStore(now), widgetJs, trustProxy = false }: AppOptions): Server {
+  // shortcut: rate-limit windows are per instance; fine for one replica, move to the store if you add more
   const windows = new Map<string, { count: number; resetAt: number }>();
-  const dailyTokens = new Map<string, { day: string; tokens: number }>();
 
   /** Fixed one-minute windows per key. */
   const allow = (key: string, max: number) => {
@@ -59,10 +52,6 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     return ++w.count <= max;
   };
   const today = () => new Date(now()).toISOString().slice(0, 10);
-  const tokensUsed = (agentId: string) => {
-    const d = dailyTokens.get(agentId);
-    return d && d.day === today() ? d.tokens : 0;
-  };
 
   const route = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://api');
@@ -109,17 +98,17 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       cors(res, agent, origin);
       if (!agent.enabled) throw new HttpError(403, 'This agent is disabled');
       if (!allow(`ip:${ip}`, agent.limits.requestsPerMinutePerIp)) throw new HttpError(429, 'Too many requests');
-      pruneSessions();
-      if (sessions.size >= MAX_SESSIONS) throw new HttpError(503, 'Too many chats right now');
       const token = randomBytes(32).toString('base64url');
-      sessions.set(token, { agentId: agent.id, origin: origin!, expiresAt: now() + SESSION_IDLE_MS, turns: [], busy: false });
+      if (!(await store.createSession(token, { agentId: agent.id, origin: origin!, expiresAt: now() + SESSION_IDLE_MS, turns: [] }))) {
+        throw new HttpError(503, 'Too many chats right now');
+      }
       return json(res, 200, { session_token: token, expires_in: SESSION_IDLE_MS / 1000 });
     }
 
     if (req.method === 'POST' && url.pathname === '/v1/chat/message') {
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
-      const session = token ? sessions.get(token) : undefined;
-      if (!session || session.expiresAt <= now()) throw new HttpError(401, 'Chat session expired; start a new one');
+      const session = token ? await store.getSession(token, now()) : undefined;
+      if (!token || !session) throw new HttpError(401, 'Chat session expired; start a new one');
       const agent = agents.get(session.agentId)!;
       if (origin !== session.origin) throw new HttpError(403, 'Wrong origin for this session');
       cors(res, agent, origin);
@@ -132,8 +121,9 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       if (!text || text.length > agent.limits.maxMessageChars) {
         throw new HttpError(400, `Message must be 1 to ${agent.limits.maxMessageChars} characters`);
       }
-      if (session.busy) throw new HttpError(409, 'Wait for the current reply to finish');
-      session.expiresAt = now() + SESSION_IDLE_MS;
+      if (session.turns.length < agent.limits.maxTurns && !(await store.lockSession(token, now() + SESSION_IDLE_MS))) {
+        throw new HttpError(409, 'Wait for the current reply to finish');
+      }
 
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
       const send = (e: ServerEvent) => res.write(`data: ${JSON.stringify(e)}\n\n`);
@@ -143,40 +133,36 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
         res.end();
       };
       if (session.turns.length >= agent.limits.maxTurns) return finish(TURN_LIMIT_TEXT);
-      if (tokensUsed(agent.id) >= agent.limits.dailyTokenCap) {
-        log({ level: 'alert', event: 'daily_token_cap', agent: agent.id, tokens: tokensUsed(agent.id) });
-        return finish(CAP_TEXT);
-      }
-
-      const abort = new AbortController();
-      res.on('close', () => abort.abort()); // visitor left: stop paying for the reply
-      session.busy = true;
-      const started = now();
+      let turn: Turn | undefined;
       try {
-        const result = await runTurn(llm, agent, session.turns, text, send, abort.signal);
-        session.turns.push(result.turn);
-        const tokens = (result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0);
-        dailyTokens.set(agent.id, { day: today(), tokens: tokensUsed(agent.id) + tokens });
-        log({ event: 'message', agent: agent.id, model: result.model, tokens_in: result.usage?.inputTokens, tokens_out: result.usage?.outputTokens, ms: now() - started });
-        finish();
-      } catch (error) {
-        if (!abort.signal.aborted) {
-          log({ level: 'error', event: 'llm_error', agent: agent.id, error: (error as Error).message });
-          send({ type: 'error', message: ERROR_TEXT });
+        const used = await store.tokensUsed(agent.id, today());
+        if (used >= agent.limits.dailyTokenCap) {
+          log({ level: 'alert', event: 'daily_token_cap', agent: agent.id, tokens: used });
+          return finish(CAP_TEXT);
         }
-        finish();
+        const abort = new AbortController();
+        res.on('close', () => abort.abort()); // visitor left: stop paying for the reply
+        const started = now();
+        try {
+          const result = await runTurn(llm, agent, session.turns, text, send, abort.signal);
+          turn = result.turn;
+          await store.addTokens(agent.id, today(), (result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0));
+          log({ event: 'message', agent: agent.id, model: result.model, tokens_in: result.usage?.inputTokens, tokens_out: result.usage?.outputTokens, ms: now() - started });
+          finish();
+        } catch (error) {
+          if (!abort.signal.aborted) {
+            log({ level: 'error', event: 'llm_error', agent: agent.id, error: (error as Error).message });
+            send({ type: 'error', message: ERROR_TEXT });
+          }
+          finish();
+        }
       } finally {
-        session.busy = false;
+        await store.unlockSession(token, turn);
       }
       return;
     }
 
     throw new HttpError(404, 'Not found');
-  };
-
-  const pruneSessions = () => {
-    const t = now();
-    for (const [k, s] of sessions) if (s.expiresAt <= t && !s.busy) sessions.delete(k);
   };
 
   return createServer((req, res) => {

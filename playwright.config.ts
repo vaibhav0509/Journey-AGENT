@@ -5,14 +5,14 @@ const reuseExistingServer = !process.env.CI;
 export default defineConfig({
   testDir: 'e2e',
   use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:4173' },
-  // The API always runs against the mock model here, never a real one.
+  // The API always runs against the mock model and the memory store here, never real ones.
   webServer: [
     { command: 'node scripts/mock-llm.mjs', url: 'http://localhost:4174/v1', reuseExistingServer },
     {
       command: 'node apps/server/src/main.ts',
       url: 'http://localhost:8787/health',
       reuseExistingServer,
-      env: { LLM_BASE_URL: 'http://localhost:4174/v1', LLM_API_KEY: '', LLM_MODEL: 'mock' },
+      env: { LLM_BASE_URL: 'http://localhost:4174/v1', LLM_API_KEY: '', LLM_MODEL: 'mock', DATABASE_URL: '' }, // memory store, never a real database
     },
     { command: 'node scripts/serve.mjs', url: 'http://localhost:4173', reuseExistingServer },
   ],

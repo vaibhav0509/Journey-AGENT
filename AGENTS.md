@@ -22,6 +22,13 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 - The model can only answer or call `run_journey`. Any new tool must also only show something to the visitor; anything that acts needs a visitor click in the widget.
 - Agent folders (`apps/server/agents/<id>/`) are validated at startup by `loadAgents()`: a bad agent stops the server with a message naming the file.
 
+## Database
+
+- Neon Postgres through `pg` (node-postgres) with one pool: the API is a long-running server (Neon guidance). App queries use the pooled `DATABASE_URL`, migrations the direct `DATABASE_URL_UNPOOLED`.
+- All state goes through the `Store` interface in `apps/server/src/store.ts`; both the memory and Postgres versions must pass `store.test.ts`.
+- Schema changes: a new numbered file in `apps/server/migrations/`, never an edit to an applied one. Run the Postgres tests on a throwaway Neon branch (`TEST_DATABASE_URL`), never on `production`.
+- Unit tests and e2e use the memory store; they must not need a database.
+
 ## Recorder
 
 - Selectors are chosen in `packages/recorder/src/selectors.ts` with the widget's own `query()` (`@journey-agent/widget/finder`), and replay finds elements with the widget's `findStep()`. Keep it that way: a selector the widget can't play must never be saved.
