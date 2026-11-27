@@ -1,0 +1,9 @@
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: #1d2330; background: #fbfaf7; }
+nav { display: flex; gap: 20px; padding: 14px 24px; border-bottom: 1px solid #e3e1da; background: #fff; }
+nav a { color: #1d2330; text-decoration: none; }
+nav a[aria-current] { font-weight: 600; }
+main { padding: 24px; max-width: 640px; display: flex; flex-direction: column; gap: 16px; }
+.button { display: inline-block; padding: 8px 14px; border-radius: 6px; border: 1px solid #c9c6bc; background: #fff; color: inherit; font: inherit; cursor: pointer; text-decoration: none; }
+.button.primary { background: #1d2330; color: #fff; border-color: #1d2330; }
+label { display: flex; flex-direction: column; gap: 4px; max-width: 280px; }
+input { padding: 8px; border: 1px solid #c9c6bc; border-radius: 6px; font: inherit; }

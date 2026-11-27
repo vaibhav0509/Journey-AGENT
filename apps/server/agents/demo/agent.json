@@ -1,0 +1,12 @@
+{
+  "name": "Demo shop helper",
+  "enabled": true,
+  "allowed_domains": ["localhost"],
+  "limits": {
+    "max_message_chars": 1000,
+    "max_turns": 30,
+    "requests_per_minute_per_ip": 30,
+    "requests_per_minute_per_session": 10,
+    "daily_token_cap": 200000
+  }
+}

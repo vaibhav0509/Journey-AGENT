@@ -1,0 +1,97 @@
+# Progress
+
+Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
+
+## Done
+
+### Slice 1: walkthrough playback on the demo site (plan Phase 2, partly)
+
+- [x] Monorepo (npm workspaces), strict TypeScript, CI workflow (typecheck, unit tests, Playwright).
+- [x] `packages/step-format`: journey and step types, `parseJourney()` validator for untrusted JSON, `matchUrlPattern()`. 5 unit tests.
+- [x] `packages/widget`, one file built with esbuild:
+  - [x] Offer card; nothing plays until the visitor clicks **Show me**.
+  - [x] Guide mode: cursor, highlight ring with dimmed page, step bubble (Stop, Next, Do it for me).
+  - [x] "Do it for me": the widget clicks and types itself; visitor key input switches back to guide mode.
+  - [x] Destructive steps are highlight-only in every mode. Typing only from a static value, never into password or card fields.
+  - [x] Element finder: CSS, `role=x[name="y"]` and `text="y"` selectors, fallbacks, visible, enabled and not-covered checks, waits with timeout.
+  - [x] Resumes across full page loads and SPA route changes, pinned to the journey version it started (stored in `sessionStorage`, expires after 30 min).
+  - [x] An off-route click or Stop ends the walkthrough.
+  - [x] Narrow screens get the journey as a numbered list, no cursor.
+  - [x] Shadow DOM, text-only rendering, screen-reader live region, keyboard buttons, reduced motion.
+  - [x] Every entry point wrapped so the widget never throws into the host page.
+- [x] `apps/demo-site`: 3-page demo shop.
+- [x] Playwright: guide mode end to end, drive mode stops at the destructive step, off-route click, Stop, narrow screen.
+
+### Slice 2: LLM connection (part of plan Phase 3, section 5.5)
+
+- [x] `packages/llm`: `streamChat()` over any OpenAI-compatible chat completions endpoint (cloud or Ollama).
+  - [x] Streams text, assembles fragmented tool calls, returns token usage.
+  - [x] Timeout per call, one retry on transient errors (network, timeout, 408, 429, 5xx), then an optional fallback model. No retry after output has started, and none after a cancel.
+  - [x] Invalid tool-call JSON comes back as `args: null` for the caller to reject (plan 5.5 Tool-call validation).
+- [x] Settings from environment only: `.env.example` with placeholders; placeholder values are refused with the names to set. `.env` git-ignored.
+- [x] `npm run llm:check`: one real call to confirm the connection.
+- [x] 9 unit tests against a mock server (no real model calls).
+- [x] Provider chosen: OpenRouter (`https://openrouter.ai/api/v1`), model `nvidia/nemotron-3-ultra-550b-a55b:free`, set in `.env`. Uses the existing OpenAI-compatible client; no OpenRouter SDK needed.
+- [x] Key added; `npm run llm:check` connected (2026-11-27, about 1.1 s for a one-word reply).
+- [x] Checked through the chat API with the real model: "How do I import my contacts from a CSV file?" returned the `import-contacts` offer (tool calling works); "What can you help me with?" returned a text answer following `system.md`. About 4 s and 650–720 input tokens per message.
+
+### Slice 3: chat backend (plan Phase 3, sections 5.2 and 5.5)
+
+- [x] `apps/server`, plain `node:http`, no framework dependency:
+  - [x] `POST /v1/chat/start`: checks the page origin against `allowed_domains` and the kill switch; returns a random 256-bit session token bound to agent and origin, 30 min idle expiry.
+  - [x] `POST /v1/chat/message`: streamed server-sent events (`text`, `offer`, `error`, `done`); origin must match the session; one reply at a time per session; stops the model call when the visitor disconnects.
+  - [x] Limits per agent (`agent.json`): message length, turns per session, requests per minute per IP and per session, daily token cap. Hitting a cap returns a fixed message and logs an alert. Body size capped at 16 KB.
+  - [x] `GET /v1/agents/{id}/config` (kill switch) and `GET /v1/agents/{id}/journeys/{journey_id}`, CORS only for allowed origins.
+  - [x] Structured JSON logs per message: agent, model, tokens in/out, duration. Model errors are logged and the visitor sees a friendly message.
+- [x] **Per-agent `system.md`**: each agent folder has a `system.md` the author writes. The prompt is `system.md` + fixed platform rules (cannot be overridden) + candidate walkthroughs as data. Empty or over 20,000 characters is refused at startup.
+- [x] `run_journey` tool: offered only for the candidate journeys (by enum); the server re-checks the id; a valid call becomes an `offer` event, never an action. The turn is stored with its tool result so the conversation stays valid.
+- [x] Journey candidates: top 5 by keyword overlap with the question.
+- [x] Widget: chat panel (launcher, streamed replies, offer card in the chat, "Show me" starts guide mode), journeys loaded from the API, kill switch renders nothing.
+- [x] `scripts/mock-llm.mjs` (fake model), `npm run dev:mock` / `npm run dev`, API restarts when agent files change.
+- [x] Tests: 11 server unit tests (sessions, origins, offers, invalid tool calls, limits, caps, errors, kill switch, prompt order), 2 new Playwright chat tests. Totals: 25 unit, 7 e2e.
+
+## Next
+
+Recommended order:
+
+1. **Phase 1 foundations:** Postgres + migrations, login + workspaces, environments, error tracking. Moves sessions, counters, agents and journeys out of memory and files. Decide plan section 8 #5 (database) and #9 (auth) first.
+2. **Rest of Phase 3:** step telemetry endpoint (`/events`), cost per message (needs model prices), allowed model list per agent, eval runner (question → expected journey) as the publish gate.
+3. **Phase 4 recorder (local sandbox):** Playwright CLI started from the dashboard with a short-lived token, hover trace, selector ranking, masked screenshots, saves drafts.
+4. **Phase 5 dashboard:** agents, `system.md` editor, journeys editor, draft/publish/rollback with eval and replay gate, kill switch, limits, embed snippet, test chat.
+5. **Phase 6 knowledge** (`search_knowledge` tool, embeddings, which also replaces keyword candidate matching), **Phase 7 launch readiness**, then remote sandbox and Brevo.
+
+## Left out on purpose
+
+| Item | Why | Comes with |
+| --- | --- | --- |
+| `identify()`, `show()` host API | Nothing uses visitor identity yet | When personalisation is needed |
+| Step telemetry (`/events`) | No dashboard to show it yet | Rest of Phase 3 |
+| `allowed_domains` for Go to URL in the widget | Widget config only carries `enabled` and `name` today | With telemetry / Phase 5 |
+| Versioned journey URLs (`/versions/{v}`) | Files have one version; the widget already pins the version it started with | Phase 1 database |
+| Draft vs published, rollback, audit log | Needs the database and dashboard | Phases 1 and 5 |
+| Signed tokens | Tokens are random and checked against server memory, which is as safe; signing matters once there are several instances | Phase 1 / several instances |
+| Fingerprint matching | Recorder doesn't store fingerprints yet | Phase 4 |
+| Versioned widget URLs + SRI | No CDN yet | Phase 5/7 |
+| Step `condition` field (plan 6) | Its meaning for `if_not_visible` is unclear; `on_fail: continue` covers optional steps | Decide with the recorder |
+| E2E test for the kill switch in the browser | Covered by server tests; the browser side is a single early return | If it regresses |
+
+## Known shortcuts in code
+
+`grep -rn "shortcut:" packages apps scripts` lists them. Today:
+
+- `server/agents.ts`: agents are files; editing a file = publishing it.
+- `server/server.ts`: sessions and rate/cap counters in memory, one instance; restart resets them.
+- `server/server.ts`: client IP from the socket; behind a proxy use the forwarded address.
+- `server/chat.ts`: keyword candidate matching; history = last 10 turns, no summary.
+- `widget/chat.ts`: chat session in memory; a page load starts a new chat.
+- `widget/player.ts`: resume timeout fixed at 30 min; Go to URL same origin only.
+- `widget/finder.ts`: implicit ARIA roles for native elements only; no fingerprint matching.
+- `widget/index.ts`: mobile width fixed at 640 px; errors logged to the console only.
+- `llm/client.ts`: sends `max_tokens`; some providers want `max_completion_tokens`.
+
+## Open decisions
+
+- Production model: the free OpenRouter model is fine for development; free models usually have tight rate limits, so choose a paid one before launch.
+- Plan section 8: #1 dashboard component library, #5 managed Postgres, #9 auth, #11 observability tools. (#3 backend: TypeScript on `node:http` so far; #6 LLM interface: OpenAI-compatible.)
+- All values the plan marks "to set": the limits in `agent.json`, size budget, retention, eval threshold, mobile width, replay frequency.
+- Widget look: fixed neutral theme today; whether authors can set an accent colour is not in the plan.

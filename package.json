@@ -1,0 +1,31 @@
+{
+  "name": "journey-agent",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/server"
+  ],
+  "scripts": {
+    "build": "npm run build -w @journey-agent/widget",
+    "dev": "npm run build && node scripts/dev.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"packages/*/src/**/*.test.ts\" \"apps/*/src/**/*.test.ts\"",
+    "e2e": "npm run build && playwright test",
+    "llm:check": "node --env-file-if-exists=.env packages/llm/src/check.ts",
+    "server": "node --env-file-if-exists=.env apps/server/src/main.ts",
+    "dev:mock": "npm run build && node scripts/dev.mjs --mock"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.18.8",
+    "esbuild": "0.25.10",
+    "typescript": "5.9.3"
+  },
+  "allowScripts": {
+    "esbuild@0.25.10": true
+  }
+}

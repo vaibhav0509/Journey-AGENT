@@ -1,0 +1,182 @@
+import { after, before, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadAgents } from './agents.ts';
+import { NO_REPLY_TEXT, OFFER_TEXT, pickCandidates, systemPrompt } from './chat.ts';
+import { CAP_TEXT, createApp, ERROR_TEXT, TURN_LIMIT_TEXT } from './server.ts';
+
+const ORIGIN = 'http://localhost:4173';
+const demoJourney = await readFile(new URL('../agents/demo/journeys/import-contacts.json', import.meta.url), 'utf8');
+
+// Fake model: each test sets `reply`; request bodies are recorded.
+let reply: (body: any, res: ServerResponse) => void;
+const llmRequests: any[] = [];
+const llm = createServer(async (req, res) => {
+  let raw = '';
+  for await (const c of req) raw += c;
+  llmRequests.push(JSON.parse(raw));
+  reply(JSON.parse(raw), res);
+});
+const sse = (res: ServerResponse, chunks: unknown[]) => {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+  res.end('data: [DONE]\n\n');
+};
+const say = (text: string, tokens = 10) => (_b: unknown, res: ServerResponse) =>
+  sse(res, [{ choices: [{ delta: { content: text } }] }, { choices: [], usage: { prompt_tokens: tokens, completion_tokens: 0 } }]);
+const callTool = (journeyId: string) => (_b: unknown, res: ServerResponse) =>
+  sse(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'run_journey', arguments: JSON.stringify({ journey_id: journeyId }) } }] } }] }]);
+
+let api: Server;
+let base: string;
+const logs: Record<string, unknown>[] = [];
+
+async function writeAgent(dir: string, id: string, config: Record<string, unknown>) {
+  await mkdir(join(dir, id, 'journeys'), { recursive: true });
+  await writeFile(join(dir, id, 'agent.json'), JSON.stringify({ name: id, enabled: true, allowed_domains: ['localhost'], ...config }));
+  await writeFile(join(dir, id, 'system.md'), `You are the ${id} assistant.`);
+  await writeFile(join(dir, id, 'journeys', 'import-contacts.json'), demoJourney);
+}
+
+before(async () => {
+  await new Promise<void>((r) => llm.listen(0, r));
+  const dir = await mkdtemp(join(tmpdir(), 'agents-'));
+  await writeAgent(dir, 'shop', {});
+  await writeAgent(dir, 'off', { enabled: false });
+  await writeAgent(dir, 'short', { limits: { max_turns: 1 } });
+  await writeAgent(dir, 'capped', { limits: { daily_token_cap: 100 } });
+  await writeAgent(dir, 'strict', { limits: { requests_per_minute_per_session: 1 } });
+  const agents = await loadAgents(dir);
+  const llmUrl = `http://localhost:${(llm.address() as AddressInfo).port}/v1`;
+  api = createApp({ agents, llm: { baseUrl: llmUrl, apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 }, log: (e) => logs.push(e) });
+  await new Promise<void>((r) => api.listen(0, r));
+  base = `http://localhost:${(api.address() as AddressInfo).port}`;
+});
+after(() => {
+  api.close();
+  llm.close();
+});
+beforeEach(() => {
+  llmRequests.length = 0;
+  logs.length = 0;
+});
+
+const start = (agent_id: string, origin = ORIGIN) =>
+  fetch(`${base}/v1/chat/start`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ agent_id }) });
+const token = async (agent = 'shop') => ((await (await start(agent)).json()) as { session_token: string }).session_token;
+const message = (t: string | undefined, text: string, origin = ORIGIN) =>
+  fetch(`${base}/v1/chat/message`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json', ...(t ? { authorization: `Bearer ${t}` } : {}) },
+    body: JSON.stringify({ text }),
+  });
+const events = async (res: Response) =>
+  (await res.text()).split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6)));
+
+test('start: refuses unknown agents, other websites and disabled agents', async () => {
+  assert.equal((await start('nope')).status, 404);
+  assert.equal((await start('shop', 'https://evil.example')).status, 403);
+  assert.equal((await start('off')).status, 403);
+  const ok = await start('shop');
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get('access-control-allow-origin'), ORIGIN);
+});
+
+test('message: streams the reply and keeps the conversation', async () => {
+  const t = await token();
+  reply = say('Hello there');
+  assert.deepEqual(await events(await message(t, 'hi')), [{ type: 'text', text: 'Hello there' }, { type: 'done' }]);
+  reply = say('Again');
+  await events(await message(t, 'second'));
+  const second = llmRequests[1].messages;
+  assert.deepEqual(second.slice(1).map((m: { content: string }) => m.content), ['hi', 'Hello there', 'second']);
+  assert.equal(logs.find((l) => l.event === 'message')?.agent, 'shop');
+});
+
+test('system.md comes first, platform rules after it, walkthroughs as data', async () => {
+  const t = await token();
+  reply = say('ok');
+  await events(await message(t, 'how do I import contacts'));
+  const system: string = llmRequests[0].messages[0].content;
+  assert.ok(system.startsWith('You are the shop assistant.'));
+  assert.ok(system.indexOf('## Platform rules') > 0 && system.indexOf('"id": "import-contacts"') > system.indexOf('## Platform rules'));
+  assert.deepEqual(llmRequests[0].tools[0].function.parameters.properties.journey_id.enum, ['import-contacts']);
+});
+
+test('a valid run_journey call becomes an offer; nothing else does', async () => {
+  const t = await token();
+  reply = callTool('import-contacts');
+  assert.deepEqual(await events(await message(t, 'how do I import contacts')), [
+    { type: 'text', text: OFFER_TEXT },
+    { type: 'offer', journey_id: 'import-contacts', title: 'Import contacts from CSV', steps: 4 },
+    { type: 'done' },
+  ]);
+  reply = callTool('delete-everything');
+  assert.deepEqual(await events(await message(t, 'delete all')), [{ type: 'text', text: NO_REPLY_TEXT }, { type: 'done' }]);
+  // The offer turn is stored with its tool result, so the next request is a valid conversation.
+  const roles = llmRequests[1].messages.map((m: { role: string }) => m.role);
+  assert.deepEqual(roles, ['system', 'user', 'assistant', 'tool', 'user']);
+});
+
+test('message: refuses missing tokens, other origins and oversized messages', async () => {
+  const t = await token();
+  assert.equal((await message(undefined, 'hi')).status, 401);
+  assert.equal((await message('made-up', 'hi')).status, 401);
+  assert.equal((await message(t, 'hi', 'http://evil.example')).status, 403);
+  assert.equal((await message(t, 'x'.repeat(1001))).status, 400);
+  assert.equal(llmRequests.length, 0);
+});
+
+test('turn limit: a fixed message, no model call', async () => {
+  const t = await token('short');
+  reply = say('first');
+  await events(await message(t, 'one'));
+  assert.deepEqual(await events(await message(t, 'two')), [{ type: 'text', text: TURN_LIMIT_TEXT }, { type: 'done' }]);
+  assert.equal(llmRequests.length, 1);
+});
+
+test('daily token cap: fixed message and an alert once the cap is used', async () => {
+  const t = await token('capped');
+  reply = say('expensive', 150);
+  await events(await message(t, 'one'));
+  assert.deepEqual(await events(await message(t, 'two')), [{ type: 'text', text: CAP_TEXT }, { type: 'done' }]);
+  assert.ok(logs.some((l) => l.event === 'daily_token_cap'));
+});
+
+test('rate limit per session', async () => {
+  const t = await token('strict');
+  reply = say('ok');
+  await events(await message(t, 'one'));
+  assert.equal((await message(t, 'two')).status, 429);
+});
+
+test('model failure: a friendly error event, logged', async () => {
+  const t = await token();
+  reply = (_b, res) => res.writeHead(400).end('bad');
+  assert.deepEqual(await events(await message(t, 'hi')), [{ type: 'error', message: ERROR_TEXT }, { type: 'done' }]);
+  assert.ok(logs.some((l) => l.event === 'llm_error'));
+});
+
+test('config and journey endpoints, with the kill switch', async () => {
+  const config = await fetch(`${base}/v1/agents/shop/config`, { headers: { origin: ORIGIN } });
+  assert.deepEqual(await config.json(), { enabled: true, name: 'shop' });
+  assert.equal(config.headers.get('access-control-allow-origin'), ORIGIN);
+  const journey = await fetch(`${base}/v1/agents/shop/journeys/import-contacts`);
+  assert.equal(((await journey.json()) as { steps: unknown[] }).steps.length, 4);
+  assert.deepEqual(await (await fetch(`${base}/v1/agents/off/config`)).json(), { enabled: false, name: 'off' });
+  assert.equal((await fetch(`${base}/v1/agents/off/journeys/import-contacts`)).status, 404);
+  assert.equal((await fetch(`${base}/v1/agents/shop/journeys/nope`)).status, 404);
+});
+
+test('pickCandidates ranks by overlap with the question', async () => {
+  const agents = await loadAgents(join(new URL('../agents', import.meta.url).pathname));
+  const demo = agents.get('demo')!;
+  const other = { ...demo.journeys.get('import-contacts')!, journey_id: 'send-campaign', title: 'Send a campaign', intents: ['send newsletter'], description: '' };
+  const ranked = pickCandidates([other, ...demo.journeys.values()], 'How do I import my contacts?');
+  assert.equal(ranked[0].journey_id, 'import-contacts');
+  assert.ok(systemPrompt(demo, ranked).startsWith('# Who you are'));
+});

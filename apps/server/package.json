@@ -1,0 +1,9 @@
+{
+  "name": "@journey-agent/server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@journey-agent/llm": "*",
+    "@journey-agent/step-format": "*"
+  }
+}

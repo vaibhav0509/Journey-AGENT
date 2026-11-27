@@ -1,0 +1,60 @@
+# AGENTS.md
+
+Instructions for any coding agent working in this repo. Read [README.md](README.md) for what the project is and [PROGRESS.md](PROGRESS.md) for what is done and what is next.
+
+## Project rules
+
+- **Personal project.** Do not use Brevo infrastructure or tooling (Naos, Brevo LiteLLM proxy, Langfuse, ArgoCD, Brevo sign-in, Brevo storage) until the plan's last phase. Prefer open-source or vendor-neutral tools.
+- **Production-ready, not a prototype.** The scope and phases come from the Notion plan (page `424449002dcb80e39c9decb4e7e23b53`). Don't add features the plan doesn't list without asking.
+- **One monorepo**, npm workspaces. The step format lives in `packages/step-format` and is the only place journey types are defined. The widget, recorder and backend import it so they cannot drift.
+
+## LLM
+
+- All model calls go through `packages/llm` (`streamChat`). Don't call a provider SDK or endpoint anywhere else.
+- `packages/llm` is server-only. Never import it from the widget or the dashboard: LLM keys must never reach a browser.
+- Settings come only from environment variables (`.env`, see `.env.example`). Never commit `.env`, never hard-code a key or model name, never log the key.
+- Tests must never call a real model (cost, flakiness): unit tests use in-test fake servers, e2e uses `scripts/mock-llm.mjs`. `npm run llm:check` is the manual check against the real one.
+
+## Chat server and system.md
+
+- The public API in `apps/server` is called by browsers on other people's sites: treat every request as hostile. Every new public endpoint needs an origin check, a rate limit and a body size limit.
+- The prompt order is fixed in `apps/server/src/chat.ts`: the agent's `system.md`, then `PLATFORM_RULES`, then candidate journeys as data. Never put author or visitor text after the platform rules, and never let `system.md` replace them.
+- The model can only answer or call `run_journey`. Any new tool must also only show something to the visitor; anything that acts needs a visitor click in the widget.
+- Agent folders (`apps/server/agents/<id>/`) are validated at startup by `loadAgents()`: a bad agent stops the server with a message naming the file.
+
+## Commands
+
+```sh
+npm run dev:mock   # demo site :4173 + API :8787 + fake model :4174, no keys
+npm run dev        # same with the real model from .env
+npm run typecheck
+npm test           # node:test, packages/*/src and apps/*/src
+npm run e2e        # build + Playwright (starts fake model, API, demo site)
+npm run llm:check  # one real call with the model in .env (manual, costs tokens)
+```
+
+All three checks must pass before you call a change done. CI (`.github/workflows/ci.yml`) runs the same.
+
+## Code conventions
+
+- TypeScript, strict, ES modules. Imports between source files use the `.ts` extension (Node runs tests with type stripping). Only erasable TS syntax: no enums, no constructor parameter properties.
+- The widget has no runtime dependencies and no framework. It is bundled by esbuild into one IIFE file. Keep it small: check `packages/widget/dist/widget.js` size when adding code.
+- Short comments that explain why, not what. A known limitation is marked in code as `// shortcut: <the limit>, <when to upgrade>`. List them with `grep -rn "shortcut:" packages scripts`.
+- Tests: pure logic gets a `node:test` unit test next to it; widget behaviour gets a Playwright test in `e2e/` on the demo site.
+
+## Safety invariants (plan 5.3) — never regress these
+
+Each is enforced in code and covered by an e2e test. Any change touching `packages/widget/src/player.ts` must keep them:
+
+1. **Consent.** `startJourney()` and (later) the LLM's `run_journey` only show an offer card. Playback starts on the visitor's click.
+2. **Drive mode** starts only on a "Do it for me" click and stops on visitor key input or Stop.
+3. **Destructive steps** (`destructive: true`) are never performed by the widget, in any mode. `destructive` is required in the format.
+4. **Typing** only uses a `static` value source, never into password or payment fields.
+5. **Go to URL**: path or http(s) only (validator), same origin only (widget).
+6. **Rendering**: all text goes in through `textContent`. Never `innerHTML` with journey or LLM text.
+7. **Never break the host page**: every entry point goes through `guard()` in `packages/widget/src/index.ts`.
+8. **Untrusted input**: journey JSON from the network and progress from `sessionStorage` both go through `parseJourney()`.
+
+## Keep the docs current
+
+When you finish a piece of work, update [PROGRESS.md](PROGRESS.md): move items to Done, add anything you deliberately left out, and note new shortcuts.

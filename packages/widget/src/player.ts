@@ -1,0 +1,205 @@
+import { parseJourney, type JourneyVersion, type Step } from '@journey-agent/step-format';
+import { findStep } from './finder.ts';
+import type { Mode, Ui } from './ui.ts';
+
+const PROGRESS_KEY = 'journey-agent:progress';
+const RESUME_TTL_MS = 30 * 60_000; // shortcut: plan leaves the inactivity timeout "to set"; move to agent config with the backend
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+type Outcome = 'next' | 'stop' | Mode;
+
+interface Progress {
+  journey: JourneyVersion;
+  index: number;
+  mode: Mode;
+}
+
+let current: { run: AbortController; ui: Ui } | null = null;
+
+// The whole journey is stored with the progress, so a resumed walkthrough always finishes on the version it started (plan 5.7).
+function save(p: Progress) {
+  try {
+    sessionStorage.setItem(PROGRESS_KEY, JSON.stringify({ ...p, at: Date.now() }));
+  } catch {
+    // storage blocked: the walkthrough still works on this page, it just won't resume after a page load
+  }
+}
+
+function clearProgress() {
+  try {
+    sessionStorage.removeItem(PROGRESS_KEY);
+  } catch {
+    // nothing to clear
+  }
+}
+
+/** Reads saved progress; anything invalid or expired is dropped (the host page can write to sessionStorage too). */
+export function loadProgress(): Progress | null {
+  try {
+    const p = JSON.parse(sessionStorage.getItem(PROGRESS_KEY) ?? 'null');
+    if (!p || typeof p.at !== 'number' || Date.now() - p.at > RESUME_TTL_MS) return null;
+    const journey = parseJourney(p.journey);
+    if (!Number.isInteger(p.index) || p.index < 0 || p.index >= journey.steps.length) return null;
+    return { journey, index: p.index, mode: p.mode === 'drive' ? 'drive' : 'guide' };
+  } catch {
+    clearProgress();
+    return null;
+  }
+}
+
+/** Ends any walkthrough and removes its UI. */
+export function stop() {
+  current?.run.abort();
+  current?.ui.clear();
+  current = null;
+  clearProgress();
+}
+
+function end(ui: Ui, text: string) {
+  current = null;
+  clearProgress();
+  ui.message(text);
+}
+
+/** Plays a journey from `start`. Only call after the visitor accepted the offer (plan 5.3 Consent). */
+export async function play(ui: Ui, journey: JourneyVersion, start: number, startMode: Mode): Promise<void> {
+  stop();
+  const run = new AbortController();
+  current = { run, ui };
+  let mode = startMode;
+  let index = start;
+  while (index < journey.steps.length) {
+    const step = journey.steps[index];
+    save({ journey, index, mode });
+    const advance = () => save({ journey, index: index + 1, mode });
+
+    let el: Element | null = null;
+    if (step.type !== 'goto') {
+      const found = await findStep(step, run.signal);
+      if (run.signal.aborted) return;
+      if (!found) {
+        if (step.on_fail === 'continue') {
+          index++;
+          continue;
+        }
+        return end(ui, "I can't find the next step on this page. It may have changed, so I stopped the walkthrough.");
+      }
+      el = found.el;
+    }
+
+    const outcome = await doStep(ui, step, el, index + 1, journey.steps.length, mode, run.signal, advance);
+    if (run.signal.aborted) return; // another walkthrough replaced this one
+    if (outcome === 'stop') return stop();
+    if (outcome === 'next') index++;
+    else mode = outcome; // switched between guide and drive: redo this step in the new mode
+  }
+  end(ui, `Done: ${journey.title}.`);
+}
+
+function isSensitive(el: Element): boolean {
+  const autocomplete = el.getAttribute('autocomplete') ?? '';
+  return (el instanceof HTMLInputElement && el.type === 'password') || /^cc-|password/.test(autocomplete);
+}
+
+function isTypeable(el: Element): el is HTMLInputElement | HTMLTextAreaElement {
+  return el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !['file', 'checkbox', 'radio', 'button', 'submit', 'reset'].includes(el.type));
+}
+
+/** Steps the widget must never perform itself, in any mode (plan 5.3 safety rules). */
+function visitorOnly(step: Step, el: Element | null): boolean {
+  if (step.destructive) return true;
+  if (step.type !== 'type') return false;
+  return step.value_source.kind !== 'static' || !el || !isTypeable(el) || isSensitive(el);
+}
+
+function act(step: Step, el: Element | null) {
+  switch (step.type) {
+    case 'click':
+      (el as HTMLElement).click();
+      break;
+    case 'type': {
+      const input = el as HTMLInputElement | HTMLTextAreaElement;
+      const value = step.value_source.kind === 'static' ? step.value_source.value : '';
+      // Native setter + events so framework-controlled inputs (React etc.) see the change.
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      break;
+    }
+    case 'press':
+      el?.dispatchEvent(new KeyboardEvent('keydown', { key: step.key, bubbles: true }));
+      el?.dispatchEvent(new KeyboardEvent('keyup', { key: step.key, bubbles: true }));
+      break;
+    case 'hover':
+      el?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      break;
+    case 'goto':
+      location.assign(new URL(step.url!, location.href).href);
+      break;
+    default:
+      break; // highlight, scroll, wait: pointing at the element is the whole step
+  }
+}
+
+function doStep(
+  ui: Ui, step: Step, el: Element | null, position: number, total: number, mode: Mode, signal: AbortSignal, advance: () => void,
+): Promise<Outcome> {
+  return new Promise((resolve) => {
+    const cleanups: (() => void)[] = [];
+    const on = (target: EventTarget, type: string, fn: (e: Event) => void) => {
+      target.addEventListener(type, fn, true);
+      cleanups.push(() => target.removeEventListener(type, fn, true));
+    };
+    const finish = (outcome: Outcome) => {
+      cleanups.forEach((fn) => fn());
+      resolve(outcome);
+    };
+    const fromVisitor = (e: Event) => e.isTrusted && !e.composedPath().includes(ui.host);
+    on(signal, 'abort', () => finish('stop'));
+
+    if (step.type === 'goto' && new URL(step.url!, location.href).origin !== location.origin) {
+      // shortcut: same origin only until allowed_domains comes from the agent config (plan 5.3 Go to URL)
+      ui.message("This step leaves the site, so I stopped the walkthrough.");
+      return finish('stop');
+    }
+
+    const onlyVisitor = visitorOnly(step, el);
+    const driving = mode === 'drive' && !onlyVisitor;
+    const next = () => {
+      advance(); // saved before acting: the action may navigate away
+      if (step.type === 'goto') act(step, el);
+      finish('next');
+    };
+
+    if (el) el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    ui.point(el, {
+      narration: step.narration, position, total, mode, visitorOnly: onlyVisitor,
+      onStop: () => finish('stop'), onNext: next, onDrive: () => finish('drive'),
+    });
+
+    // Visitor clicks: on the target they complete a click step; anywhere else they end the walkthrough.
+    on(document, 'click', (e) => {
+      if (!fromVisitor(e)) return;
+      const target = e.target as Element;
+      if (el && (el.contains(target) || target.closest?.('label')?.control === el)) {
+        if (step.type === 'click') next();
+        return;
+      }
+      finish('stop');
+    });
+    if (el && step.type === 'type') on(el, 'change', (e) => e.isTrusted && next());
+    if (step.type === 'press') on(document, 'keydown', (e) => fromVisitor(e) && (e as KeyboardEvent).key === step.key && next());
+
+    if (step.type === 'wait' || step.type === 'scroll') {
+      next(); // the element showed up / is in view: nothing for the visitor to do
+    } else if (driving) {
+      on(document, 'keydown', (e) => fromVisitor(e) && finish('guide')); // visitor input stops "Do it for me"
+      const timer = setTimeout(() => {
+        advance();
+        act(step, el);
+        finish('next');
+      }, reducedMotion() ? 150 : 700);
+      cleanups.push(() => clearTimeout(timer));
+    }
+  });
+}
