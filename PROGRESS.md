@@ -97,6 +97,15 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [ ] Railway: set `ADMIN_TOKEN`, push, redeploy; then open `/dashboard`.
 - [ ] Next for the dashboard: test chat, draft/publish/rollback with the replay gate (plan 5.7), login (decision #9).
 
+### Slice 9: remote sandbox recorder in the dashboard (plan 5.4 remote option)
+
+- [x] `apps/server/src/sandbox.ts`: Chromium on the server (Playwright), JPEG screencast over server-sent events, mouse/scroll/keys/paste from the dashboard, the existing `Recording` (with the in-page Pause / Undo / Finish bar) and `replayJourney`. Finish, replay in the same browser, keep recording, publish (only after a passing replay; saved as a new version), discard.
+- [x] Guards: start page and top-level pages limited to the agent's websites; `netguard.ts` blocks private, loopback, link-local, CGNAT and metadata addresses for every request and WebSocket (unit-tested); no downloads, pop-ups, service workers or dialogs; one sandbox at a time, 10 min idle / 30 min total; inputs validated; separate input rate limit.
+- [x] Dashboard: "Record a walkthrough" (setup, live browser with address bar, back, reload, live route of steps with not-unique warnings, replay results per step, publish).
+- [x] Docker image installs Chromium (`playwright install --with-deps chromium`). Not built locally (Docker not running); first build is on Railway.
+- [x] Tests: sandbox route checks (bad start page incl. metadata IP and file://, bad id, no publish without replay), netguard tests, and an e2e test that records, replays and publishes through the dashboard on the demo site. Totals: 32 unit (+3 with a database), 15 e2e.
+- [ ] Deploy: push and check the Railway build and memory with a real recording on vaibhav0509.com.
+
 ## Demo on vaibhav0509.com: what's left
 
 1. **Record your own walkthroughs** with `npm run record` (needs you at the keyboard; I can't drive the headed browser for you).
@@ -137,6 +146,7 @@ Recommended order:
 - `server/server.ts`: per-minute rate-limit windows in memory, per instance; move to the store before running more than one replica.
 - `server/store.ts`: expired sessions are deleted when a new chat starts; move to a scheduled job if traffic grows.
 - `server/server.ts`: one shared `ADMIN_TOKEN` instead of login; dashboard saves go live at once (no draft/publish) and the last save wins if two tabs edit the same thing.
+- `server/sandbox.ts`: the sandbox browser runs inside the API process, which holds the LLM key, database URL and admin token; move it to its own service with no secrets before anyone but the owner records. DNS is checked by us, then resolved again by Chromium (DNS rebinding window). No file uploads, drags, or multi-key shortcuts; pop-ups are closed.
 - `server/main.ts`: agent folders only seed new agents and walkthroughs; `npm run replay -- --publish` writes a file, which reaches a database-backed server only for a new walkthrough id.
 - `server/chat.ts`: keyword candidate matching; history = last 10 turns, no summary.
 - `widget/chat.ts`: chat session in memory; a page load starts a new chat.

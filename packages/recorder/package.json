@@ -8,5 +8,9 @@
   "dependencies": {
     "@journey-agent/step-format": "*",
     "@journey-agent/widget": "*"
+  },
+  "exports": {
+    "./record": "./src/record.ts",
+    "./replay": "./src/replay.ts"
   }
 }

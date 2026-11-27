@@ -2,15 +2,18 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { LlmConfig } from '@journey-agent/llm';
-import { JourneyError, parseJourney } from '@journey-agent/step-format';
+import { JourneyError, parseJourney, type JourneyVersion } from '@journey-agent/step-format';
 import { AgentError, agentSettings, originAllowed, parseAgent, type Agent } from './agents.ts';
 import { runTurn, type ServerEvent, type Turn } from './chat.ts';
+import { parseInput, Sandbox, VIEWPORT, type SandboxOptions } from './sandbox.ts';
 import { memoryStore, type Store } from './store.ts';
 
 const SESSION_IDLE_MS = 30 * 60_000;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_ADMIN_BODY_BYTES = 256 * 1024; // system.md is up to 20,000 characters; journeys can be long
 const ADMIN_REQUESTS_PER_MINUTE = 120;
+const SANDBOX_INPUTS_PER_MINUTE = 3000; // mouse moves arrive about 20 a second
+const JOURNEY_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const WIDGET_REQUESTS_PER_MINUTE = 60;
 
 export const CAP_TEXT = 'The assistant is not available right now. Please try again later.';
@@ -30,6 +33,10 @@ export interface AppOptions {
   adminToken?: string;
   /** Built dashboard files by path ("index.html", "assets/…"), served under /dashboard/. */
   dashboard?: Map<string, Buffer>;
+  /** Starts a sandbox browser; tests pass a fake. */
+  startSandbox?: (options: SandboxOptions) => Promise<Sandbox>;
+  /** Tests and local dev only: the sandbox may open localhost. Never in production. */
+  sandboxAllowLocal?: boolean;
   /** Behind a proxy that overwrites X-Real-IP (Railway does); never set it when clients reach the server directly, or they can fake their IP. */
   trustProxy?: boolean;
 }
@@ -43,7 +50,13 @@ class HttpError extends Error {
   }
 }
 
-export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now, store = memoryStore(now), widgetJs, adminToken, dashboard, trustProxy = false }: AppOptions): Server {
+export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now, store = memoryStore(now), widgetJs, adminToken, dashboard, trustProxy = false, sandboxAllowLocal = false,
+  startSandbox = async (o) => {
+    const s = new Sandbox(o);
+    await s.start().catch(async (error) => (await s.close(), Promise.reject(error)));
+    return s;
+  } }: AppOptions): Server {
+  let sandbox: Sandbox | undefined; // one at a time: each is a whole browser
   // Compare digests so the check takes the same time whatever the guess (and works for any length).
   const adminDigest = adminToken ? createHash('sha256').update(adminToken).digest() : undefined;
   const isAdmin = (req: IncomingMessage) => {
@@ -97,8 +110,8 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       res.writeHead(200, {
         'content-type': CONTENT_TYPES[file.slice(file.lastIndexOf('.'))] ?? 'application/octet-stream',
         'cache-control': file.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
-        // Fonts come from Google Fonts; everything else from this server only.
-        'content-security-policy': "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'",
+        // Fonts come from Google Fonts, sandbox frames are data: images; everything else from this server only.
+        'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'",
         'x-content-type-options': 'nosniff',
       });
       return res.end(dashboard.get(file));
@@ -106,7 +119,8 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
 
     if (url.pathname.startsWith('/admin/v1/')) {
       if (!adminDigest) throw new HttpError(404, 'Not found');
-      if (!allow(`admin:${ip}`, ADMIN_REQUESTS_PER_MINUTE)) throw new HttpError(429, 'Too many requests');
+      const isInput = req.method === 'POST' && url.pathname.endsWith('/input');
+      if (!allow(isInput ? `admin-input:${ip}` : `admin:${ip}`, isInput ? SANDBOX_INPUTS_PER_MINUTE : ADMIN_REQUESTS_PER_MINUTE)) throw new HttpError(429, 'Too many requests');
       if (!isAdmin(req)) throw new HttpError(401, 'Admin token required');
       return admin(req, res, url.pathname.slice('/admin/v1'.length));
     }
@@ -201,7 +215,94 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
 
   const agentDetail = (a: Agent) => ({ id: a.id, ...agentSettings(a), journeys: [...a.journeys.values()] });
 
+  const saveJourney = async (agent: Agent, journey: JourneyVersion) => {
+    // A new version on every save: visitors mid-walkthrough stay on the version they started (plan 5.3 resume rule).
+    journey.version = Math.max(journey.version, (agent.journeys.get(journey.journey_id)?.version ?? 0) + 1);
+    await store.saveJourney(agent.id, journey);
+    agent.journeys.set(journey.journey_id, journey);
+    log({ event: 'admin_save_journey', agent: agent.id, journey: journey.journey_id });
+    return journey;
+  };
+
+  const sandboxRoute = async (req: IncomingMessage, res: ServerResponse, path: string) => {
+    if (path === '/sandbox' && req.method === 'POST') {
+      const body = await readJson(req);
+      const agent = typeof body.agent_id === 'string' ? agents.get(body.agent_id) : undefined;
+      if (!agent) throw new HttpError(404, 'Unknown agent');
+      const journeyId = String(body.journey_id ?? '');
+      if (!JOURNEY_ID.test(journeyId)) throw new HttpError(400, 'Walkthrough id must be lowercase letters, digits and dashes');
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      if (!title || title.length > 120) throw new HttpError(400, 'Title must be 1 to 120 characters');
+      const intents = Array.isArray(body.intents) ? body.intents.filter((i): i is string => typeof i === 'string' && !!i.trim()).map((i) => i.trim().slice(0, 100)).slice(0, 20) : [];
+      let start: URL;
+      try {
+        start = new URL(String(body.start_url ?? ''));
+      } catch {
+        throw new HttpError(400, 'Start page must be a full URL, like https://www.example.com/');
+      }
+      if (!/^https?:$/.test(start.protocol) || !agent.allowedDomains.includes(start.hostname)) {
+        throw new HttpError(400, `Start page must be on one of this agent's websites: ${agent.allowedDomains.join(', ')}`);
+      }
+      await sandbox?.close('Replaced by a new recording.');
+      sandbox = undefined;
+      const options = { agentId: agent.id, allowedDomains: agent.allowedDomains, journeyId, title, intents, startUrl: start.href, previousVersion: agent.journeys.get(journeyId)?.version, allowLocal: sandboxAllowLocal };
+      sandbox = await startSandbox(options);
+      log({ event: 'sandbox_start', agent: agent.id, journey: journeyId });
+      return json(res, 200, { id: sandbox.id, viewport: VIEWPORT });
+    }
+
+    const m = /^\/sandbox\/([^/]+)\/(events|input|finish|resume|replay|publish)$|^\/sandbox\/([^/]+)$/.exec(path);
+    const current = sandbox;
+    if (!m || !current || current.id !== (m[1] ?? m[3]) || current.state === 'closed') throw new HttpError(404, 'This recording has ended. Start a new one.');
+    const action = m[2];
+
+    if (!action && req.method === 'DELETE') {
+      await current.close('Closed by you.');
+      sandbox = undefined;
+      res.writeHead(204).end();
+      return;
+    }
+    if (action === 'events' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+      const unsubscribe = current.subscribe((e) => {
+        res.write(`data: ${JSON.stringify(e)}\n\n`);
+        if (e.type === 'state' && e.state === 'closed') res.end();
+      });
+      res.on('close', unsubscribe);
+      return;
+    }
+    if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+    if (action === 'input') {
+      const input = parseInput(await readJson(req));
+      if (!input) throw new HttpError(400, 'Unknown input');
+      await current.input(input).catch(() => {}); // a click on a page that is navigating away is fine to drop
+      res.writeHead(204).end();
+      return;
+    }
+    if (action === 'finish') {
+      if (current.state !== 'recording') throw new HttpError(409, 'Not recording');
+      return json(res, 200, validated(() => current.finish()));
+    }
+    if (action === 'resume') {
+      if (current.state !== 'review') throw new HttpError(409, 'Nothing to resume');
+      current.resume();
+      return json(res, 200, { ok: true });
+    }
+    if (action === 'replay') {
+      if (current.state !== 'review') throw new HttpError(409, 'Finish the recording first');
+      return json(res, 200, await current.runReplay());
+    }
+    // publish: only a draft whose last replay passed (same rule as `npm run replay -- --publish`).
+    const agent = agents.get(current.options.agentId);
+    if (!agent || !current.draft || !current.replay?.passed || current.state !== 'review') throw new HttpError(409, 'Replay must pass before publishing');
+    const journey = await saveJourney(agent, structuredClone(current.draft));
+    await current.close('Published.');
+    sandbox = undefined;
+    return json(res, 200, journey);
+  };
+
   const admin = async (req: IncomingMessage, res: ServerResponse, path: string) => {
+    if (path.startsWith('/sandbox')) return sandboxRoute(req, res, path);
     if (req.method === 'GET' && path === '/agents') {
       return json(res, 200, [...agents.values()].map((a) => ({ id: a.id, name: a.name, enabled: a.enabled, allowed_domains: a.allowedDomains, journeys: a.journeys.size })));
     }
@@ -229,12 +330,7 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       if (!existing) throw new HttpError(404, 'Unknown agent');
       const journey = validated(() => parseJourney(body));
       if (journey.journey_id !== journeyId) throw new HttpError(400, 'journey_id must match the URL');
-      // A new version on every save: visitors mid-walkthrough stay on the version they started (plan 5.3 resume rule).
-      journey.version = Math.max(journey.version, (existing.journeys.get(journeyId)?.version ?? 0) + 1);
-      await store.saveJourney(id, journey);
-      existing.journeys.set(journeyId, journey);
-      log({ event: 'admin_save_journey', agent: id, journey: journeyId });
-      return json(res, 200, journey);
+      return json(res, 200, await saveJourney(existing, journey));
     }
     if (journeyId && req.method === 'DELETE') {
       if (!existing?.journeys.has(journeyId)) throw new HttpError(404, 'Unknown journey');

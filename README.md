@@ -84,6 +84,9 @@ The root `Dockerfile` builds one image: the API, which also serves the widget at
 - **Turn off / Turn on**: the kill switch, with an in-page confirm.
 - **Walkthroughs**: each one drawn as a route of steps; edit narration, "only the visitor may do this step" (destructive) and what happens if an element is missing. Every save is a new version, so visitors mid-walkthrough keep the one they started.
 - **Embed**: the script tag for the site.
+- **Record a walkthrough** (Walkthroughs tab): a Chromium on the server opens your site and streams it into the dashboard. Click, scroll and type in the picture; each action becomes a step (same recorder and selector rules as `npm run record`, same Pause / Undo / Finish bar in the page). Then **Replay to check** plays it back in the same browser, and **Publish** is only offered once every step was found.
+
+Sandbox rules: one at a time; closes after 10 minutes without input or 30 minutes in total; the start page and every page it opens must be on the agent's websites; it can't reach private addresses (localhost, Railway's private network, cloud metadata); no downloads, pop-ups or service workers. Use a test account: what you type passes through the server (typed values are never saved in the walkthrough). `SANDBOX_ALLOW_LOCAL=1` lets it open localhost for local development and tests only; never set it on Railway.
 
 Agent folders in `apps/server/agents/` seed the store at startup: a new agent or a new walkthrough file is added, but an agent or walkthrough the store already has is **not** overwritten, so dashboard edits survive redeploys. To change an existing one, use the dashboard.
 

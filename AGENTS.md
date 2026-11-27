@@ -37,6 +37,12 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 - Saving a walkthrough always raises its version (resume safety). Keep the kill switch's in-page confirm; no browser dialogs.
 - e2e tests for the dashboard change only the `vaibhav` agent; the widget tests use `demo` in parallel.
 
+## Remote sandbox
+
+- `apps/server/src/sandbox.ts` runs Chromium on the server for the dashboard's recorder. It reuses `Recording` and `replayJourney` from `packages/recorder`; don't fork them.
+- Never weaken its guards: top-level pages only on the agent's `allowed_domains`; every request and WebSocket checked by `netguard.ts` (no private, loopback, link-local or metadata addresses); no downloads, pop-ups or service workers; one sandbox at a time with idle and lifetime limits; publish only after a passing replay.
+- `SANDBOX_ALLOW_LOCAL=1` exists for tests and local dev only.
+
 ## Recorder
 
 - Selectors are chosen in `packages/recorder/src/selectors.ts` with the widget's own `query()` (`@journey-agent/widget/finder`), and replay finds elements with the widget's `findStep()`. Keep it that way: a selector the widget can't play must never be saved.

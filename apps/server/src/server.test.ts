@@ -244,6 +244,45 @@ test('admin API: off without a token, needs the token, saves agents and journeys
   }
 });
 
+test('sandbox API: checks the start page and walkthrough id, and knows only the current sandbox', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agents-'));
+  await writeAgent(dir, 'shop', {});
+  const TOKEN = 'b'.repeat(40);
+  const started: unknown[] = [];
+  // No real browser here; e2e/dashboard.spec.ts drives a real one.
+  const fake = { id: 'fake-id', state: 'recording', close: async () => {}, options: {} } as never;
+  const app = createApp({
+    agents: await loadAgents(dir), llm: { baseUrl: 'http://localhost:1/v1', apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 },
+    log: () => {}, adminToken: TOKEN, startSandbox: async (o) => (started.push(o), fake),
+  });
+  await new Promise<void>((r) => app.listen(0, r));
+  const url = `http://localhost:${(app.address() as AddressInfo).port}/admin/v1`;
+  const post = (path: string, body: unknown) => fetch(`${url}${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) });
+  const ok = { agent_id: 'shop', journey_id: 'buy-shoes', title: 'Buy shoes', intents: ['shoes', ''], start_url: 'http://localhost:4173/' };
+  try {
+    const refused = await post('/sandbox', { ...ok, start_url: 'http://169.254.169.254/latest/meta-data' });
+    assert.equal(refused.status, 400);
+    assert.match(((await refused.json()) as { error: string }).error, /one of this agent's websites/);
+    assert.equal((await post('/sandbox', { ...ok, start_url: 'file:///etc/passwd' })).status, 400);
+    assert.equal((await post('/sandbox', { ...ok, journey_id: '../x' })).status, 400);
+    assert.equal((await post('/sandbox', { ...ok, title: '' })).status, 400);
+    assert.equal((await post('/sandbox', { ...ok, agent_id: 'nope' })).status, 404);
+    assert.equal(started.length, 0, 'nothing starts on bad input');
+
+    const res = await post('/sandbox', ok);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { id: 'fake-id', viewport: { width: 1280, height: 800 } });
+    assert.deepEqual((started[0] as { intents: string[]; allowLocal: boolean }).intents, ['shoes']);
+    assert.equal((started[0] as { allowLocal: boolean }).allowLocal, false, 'never local unless the server says so');
+    assert.equal((await post('/sandbox/other-id/input', { type: 'click', x: 1, y: 1 })).status, 404);
+    assert.equal((await post('/sandbox/fake-id/input', { type: 'click', x: 99999, y: 1 })).status, 400);
+    assert.equal((await post('/sandbox/fake-id/publish', {})).status, 409, 'no publish without a passing replay');
+    assert.equal((await fetch(`${url}/sandbox`, { method: 'POST', body: JSON.stringify(ok) })).status, 401);
+  } finally {
+    app.close();
+  }
+});
+
 test('pickCandidates ranks by overlap with the question', async () => {
   const agents = await loadAgents(join(new URL('../agents', import.meta.url).pathname));
   const demo = agents.get('demo')!;

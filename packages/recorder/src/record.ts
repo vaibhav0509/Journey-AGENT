@@ -12,6 +12,8 @@ export interface RecordingOptions {
   startUrl: string;
   /** Previous published version, so the draft gets the next number. */
   previousVersion?: number;
+  /** Called on every Finish click in the page (the remote sandbox finishes from there too). */
+  onFinish?: () => void;
 }
 
 export class Recording {
@@ -35,7 +37,7 @@ export class Recording {
     await context.exposeBinding('__jaState', state);
     await context.exposeBinding('__jaPause', () => ((this.paused = !this.paused), state()));
     await context.exposeBinding('__jaUndo', () => (this.steps.pop(), state()));
-    await context.exposeBinding('__jaFinish', () => this.finish());
+    await context.exposeBinding('__jaFinish', () => (this.finish(), this.options.onFinish?.()));
     await context.exposeBinding('__jaRecord', (_source, captured: CapturedStep) => {
       if (!this.paused) this.add(captured);
       return state();

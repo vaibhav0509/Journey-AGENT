@@ -34,7 +34,7 @@ try {
   const dashboard = new Map<string, Buffer>();
   const files = await readdir(dashboardDir, { recursive: true, withFileTypes: true }).catch(() => []);
   for (const f of files) if (f.isFile()) dashboard.set(relative(dashboardDir, join(f.parentPath, f.name)), await readFile(join(f.parentPath, f.name)));
-  createApp({ agents, llm, store, widgetJs, adminToken, dashboard: dashboard.size ? dashboard : undefined, trustProxy: process.env.TRUST_PROXY === '1' }).listen(port, () => {
+  createApp({ agents, llm, store, widgetJs, adminToken, dashboard: dashboard.size ? dashboard : undefined, trustProxy: process.env.TRUST_PROXY === '1', sandboxAllowLocal: process.env.SANDBOX_ALLOW_LOCAL === '1' }).listen(port, () => {
     console.log(`API on http://localhost:${port} · model ${llm.model} · agents: ${[...agents.keys()].join(', ') || 'none'} · store: ${databaseUrl ? 'postgres' : 'memory'} · dashboard: ${adminToken && dashboard.size ? `/dashboard` : 'off'}`);
   });
 } catch (error) {
