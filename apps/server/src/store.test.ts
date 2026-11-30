@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import pg from 'pg';
 import { readFile } from 'node:fs/promises';
 import { parseJourney } from '@journey-agent/step-format';
 import { parseAgent } from './agents.ts';
@@ -90,6 +91,37 @@ for (const [name, make] of [
       await store.deleteJourney(id, 'import-contacts');
       assert.equal((await store.loadAgents()).get(id)!.journeys.size, 0);
       assert.deepEqual(await store.getScreenshots(id, 'import-contacts'), {}, 'deleted with the journey');
+    } finally {
+      await store.close();
+    }
+  });
+}
+
+for (const [name, make] of [
+  ['memory', async () => memoryStore()],
+  ['postgres', async () => (await migrate(pgUrl!), postgresStore(pgUrl!))],
+] as const) {
+  test(`${name} store: one workspace per user, and an agent keeps its owner`, { skip: name === 'postgres' && !pgUrl && 'set TEST_DATABASE_URL' }, async () => {
+    const store: Store = await make();
+    const userId = `u-${randomUUID()}`;
+    if (name === 'postgres') {
+      // Better Auth creates the user row; members point at it.
+      const client = new pg.Client({ connectionString: pgUrl });
+      await client.connect();
+      await client.query('INSERT INTO "user" (id, name, email, "emailVerified") VALUES ($1, $2, $3, false)', [userId, 'T', `${userId}@x.test`]);
+      await client.end();
+    }
+    try {
+      assert.equal(await store.workspaceOf(userId), undefined);
+      const workspace = await store.createWorkspace(userId, "T's workspace");
+      assert.equal(await store.workspaceOf(userId), workspace);
+
+      const id = `t-${randomUUID().slice(0, 8)}`;
+      const agent = parseAgent(id, { name: 'Owned', enabled: true, allowed_domains: ['x.test'], system_md: 'Hi.' });
+      await store.seedAgents(new Map([[id, agent]]));
+      assert.equal((await store.loadAgents()).get(id)?.workspaceId, null, 'seeded agents have no owner');
+      await store.saveAgent({ ...agent, workspaceId: workspace });
+      assert.equal((await store.loadAgents()).get(id)?.workspaceId, workspace);
     } finally {
       await store.close();
     }

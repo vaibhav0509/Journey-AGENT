@@ -1,4 +1,4 @@
-// The dashboard's only way to the server: /admin/v1 with the admin token. Shapes mirror apps/server (agentSettings, agentDetail).
+// The dashboard's only way to the server: /api/auth to sign in (Better Auth, session cookie), then /admin/v1. Shapes mirror apps/server (agentSettings, agentDetail).
 import type { JourneyVersion, Step } from '@journey-agent/step-format';
 
 export interface Limits {
@@ -74,27 +74,6 @@ export interface AgentDetail extends AgentSettings {
   journeys: JourneyVersion[];
 }
 
-const TOKEN_KEY = 'journey-agent-admin-token';
-
-// sessionStorage: the token is gone when the tab closes. Access can throw in locked-down browsers.
-export const token = {
-  get: () => {
-    try {
-      return sessionStorage.getItem(TOKEN_KEY) ?? '';
-    } catch {
-      return '';
-    }
-  },
-  set: (value: string) => {
-    try {
-      if (value) sessionStorage.setItem(TOKEN_KEY, value);
-      else sessionStorage.removeItem(TOKEN_KEY);
-    } catch {
-      // the token then lives only until reload
-    }
-  },
-};
-
 export class ApiError extends Error {
   readonly status: number;
 
@@ -104,10 +83,11 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown, auth = token.get()): Promise<T> {
+// Same origin, so the session cookie goes with every request; nothing secret lives in JavaScript.
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/admin/v1${path}`, {
     method,
-    headers: { authorization: `Bearer ${auth}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 204) return undefined as T;
@@ -163,9 +143,9 @@ export interface ChatLine {
   text: string;
 }
 
-/** Reads the sandbox's server-sent events with fetch (EventSource can't send the token). Resolves when the stream ends. */
+/** Reads the sandbox's server-sent events with fetch. Resolves when the stream ends. */
 async function sandboxEvents(id: string, onEvent: (e: SandboxEvent) => void, signal: AbortSignal) {
-  const res = await fetch(`/admin/v1/sandbox/${enc(id)}/events`, { headers: { authorization: `Bearer ${token.get()}` }, signal });
+  const res = await fetch(`/admin/v1/sandbox/${enc(id)}/events`, { signal });
   if (!res.ok || !res.body) throw new ApiError(res.status, 'The recording stream could not open');
   return readEvents(res.body, onEvent);
 }
@@ -174,7 +154,7 @@ async function sandboxEvents(id: string, onEvent: (e: SandboxEvent) => void, sig
 async function testChat(agentId: string, history: ChatLine[], text: string, onEvent: (e: ChatEvent) => void, signal: AbortSignal) {
   const res = await fetch(`/admin/v1/agents/${enc(agentId)}/chat`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${token.get()}`, 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ history, text }),
     signal,
   });
@@ -203,7 +183,9 @@ async function readEvents<E>(body: ReadableStream<Uint8Array>, onEvent: (e: E) =
 }
 
 export const api = {
-  check: (auth: string) => call<AgentSummary[]>('GET', '/agents', undefined, auth),
+  me: () => call<{ name: string; email: string; unclaimed: number }>('GET', '/me'),
+  authOptions: () => call<{ google: boolean }>('GET', '/auth'),
+  claim: (adminToken: string) => call<{ claimed: string[] }>('POST', '/claim', { admin_token: adminToken }),
   agents: () => call<AgentSummary[]>('GET', '/agents'),
   agent: (id: string) => call<AgentDetail>('GET', `/agents/${enc(id)}`),
   /** Limits left out get the server's defaults. */
@@ -221,4 +203,23 @@ export const api = {
   replaySandbox: (id: string, journey: JourneyVersion) => call<ReplayResult>('POST', `/sandbox/${enc(id)}/replay`, { journey }),
   closeSandbox: (id: string) => call<void>('DELETE', `/sandbox/${enc(id)}`),
   deleteJourney: (agentId: string, journeyId: string) => call<void>('DELETE', `/agents/${enc(agentId)}/journeys/${enc(journeyId)}`),
+};
+
+/** Better Auth's endpoints (apps/server/src/auth.ts). Errors come back as `{ message }`. */
+async function authCall(path: string, body: unknown) {
+  const res = await fetch(`/api/auth${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, (data as { message?: string }).message ?? `Request failed (${res.status})`);
+  return data as { url?: string };
+}
+
+export const login = {
+  signIn: (email: string, password: string) => authCall('/sign-in/email', { email, password }),
+  signUp: (name: string, email: string, password: string) => authCall('/sign-up/email', { name, email, password }),
+  /** Sends the browser to Google; it comes back to the dashboard signed in. */
+  google: async () => {
+    const { url } = await authCall('/sign-in/social', { provider: 'google', callbackURL: '/dashboard', errorCallbackURL: '/dashboard?error=google' });
+    if (url) location.assign(url);
+  },
+  signOut: () => authCall('/sign-out', {}),
 };

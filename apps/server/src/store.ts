@@ -53,8 +53,12 @@ export interface Store {
   /** Adds agents and journeys the store doesn't have yet; never overwrites (the dashboard owns them once stored). */
   seedAgents(agents: Map<string, Agent>): Promise<void>;
   loadAgents(): Promise<Map<string, Agent>>;
-  /** Settings only; journeys are saved one by one. */
+  /** Settings and owner; journeys are saved one by one. */
   saveAgent(agent: Agent): Promise<void>;
+  /** A new workspace with the user as its owner (called once, at sign-up). */
+  createWorkspace(userId: string, name: string): Promise<string>;
+  /** The user's workspace; undefined if they have none. */
+  workspaceOf(userId: string): Promise<string | undefined>;
   saveJourney(agentId: string, journey: JourneyVersion): Promise<void>;
   deleteJourney(agentId: string, journeyId: string): Promise<void>;
   /** Replaces a journey's screenshots, by step key. */
@@ -72,6 +76,7 @@ export function memoryStore(now = Date.now): Store {
   const daily = new Map<string, number>();
   const agents = new Map<string, Agent>();
   const shots = new Map<string, Record<string, Shot>>();
+  const members = new Map<string, string>(); // user id → workspace id
   return {
     async createSession(token, session) {
       // Old chats go after KEEP_CHATS_MS, or as soon as they are over when memory is full.
@@ -124,6 +129,14 @@ export function memoryStore(now = Date.now): Store {
     },
     async saveAgent(agent) {
       agents.set(agent.id, { ...agent, journeys: new Map(agents.get(agent.id)?.journeys) });
+    },
+    async createWorkspace(userId) {
+      const id = crypto.randomUUID();
+      members.set(userId, id);
+      return id;
+    },
+    async workspaceOf(userId) {
+      return members.get(userId);
     },
     async saveJourney(agentId, journey) {
       agents.get(agentId)?.journeys.set(journey.journey_id, journey);
@@ -206,7 +219,9 @@ export function postgresStore(connectionString: string): Store {
     async loadAgents() {
       const agents = new Map<string, Agent>();
       // Re-validated: a bad row stops startup with its name, like a bad agent folder.
-      for (const r of (await pool.query('SELECT id, settings FROM agents ORDER BY id')).rows) agents.set(r.id, parseAgent(r.id, r.settings));
+      for (const r of (await pool.query('SELECT id, settings, workspace_id FROM agents ORDER BY id')).rows) {
+        agents.set(r.id, { ...parseAgent(r.id, r.settings), workspaceId: r.workspace_id });
+      }
       for (const r of (await pool.query('SELECT agent_id, body FROM journeys ORDER BY agent_id, journey_id')).rows) {
         agents.get(r.agent_id)?.journeys.set(r.body.journey_id, parseJourney(r.body));
       }
@@ -214,9 +229,28 @@ export function postgresStore(connectionString: string): Store {
     },
     async saveAgent(agent) {
       await pool.query(
-        'INSERT INTO agents (id, settings) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now()',
-        [agent.id, agentSettings(agent)],
+        'INSERT INTO agents (id, settings, workspace_id) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET settings = EXCLUDED.settings, workspace_id = EXCLUDED.workspace_id, updated_at = now()',
+        [agent.id, agentSettings(agent), agent.workspaceId],
       );
+    },
+    async createWorkspace(userId, name) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const { rows } = await client.query('INSERT INTO workspaces (name) VALUES ($1) RETURNING id', [name]);
+        await client.query('INSERT INTO workspace_members (workspace_id, user_id) VALUES ($1, $2)', [rows[0].id, userId]);
+        await client.query('COMMIT');
+        return rows[0].id;
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+    async workspaceOf(userId) {
+      const { rows } = await pool.query('SELECT workspace_id FROM workspace_members WHERE user_id = $1 LIMIT 1', [userId]);
+      return rows[0]?.workspace_id;
     },
     async saveJourney(agentId, journey) {
       await pool.query(

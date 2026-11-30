@@ -1,6 +1,6 @@
-// Shell: token gate, agent rail, and a tiny path router (/dashboard/agents/<id>/<tab>).
+// Shell: sign-in, agent rail, and a tiny path router (/dashboard/agents/<id>/<tab>).
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, ApiError, token, type AgentSummary } from './api.ts';
+import { api, ApiError, login, type AgentSummary } from './api.ts';
 import { AgentPage, type Tab } from './AgentPage.tsx';
 
 interface Route {
@@ -22,26 +22,37 @@ function go(path: string) {
   dispatchEvent(new PopStateEvent('popstate'));
 }
 
+type Me = Awaited<ReturnType<typeof api.me>>;
+
 export function App() {
-  const [authed, setAuthed] = useState(() => !!token.get());
-  if (!authed) return <Gate onUnlock={() => setAuthed(true)} />;
-  return <Shell onLock={() => (token.set(''), setAuthed(false))} />;
+  // undefined: still checking the session cookie; null: signed out.
+  const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const check = useCallback(() => api.me().then(setMe, () => setMe(null)), []);
+  useEffect(() => void check(), [check]);
+  if (me === undefined) return null;
+  if (!me) return <SignIn onSignedIn={check} />;
+  return <Shell me={me} onMe={check} onLock={() => login.signOut().finally(() => setMe(null))} />;
 }
 
-function Gate({ onUnlock }: { onUnlock: () => void }) {
-  const [value, setValue] = useState('');
-  const [error, setError] = useState('');
+function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState(() => (new URLSearchParams(location.search).get('error') ? 'Google sign-in didn’t finish. Try again, or use your email.' : ''));
   const [busy, setBusy] = useState(false);
+  const [google, setGoogle] = useState(false);
+  useEffect(() => void api.authOptions().then((o) => setGoogle(o.google), () => {}), []);
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError('');
     try {
-      await api.check(value.trim());
-      token.set(value.trim());
-      onUnlock();
+      await (creating ? login.signUp(name.trim() || email.split('@')[0], email.trim(), password) : login.signIn(email.trim(), password));
+      onSignedIn();
     } catch (err) {
-      setError(err instanceof ApiError && err.status === 401 ? 'That token doesn’t match ADMIN_TOKEN on the server.' : (err as Error).message);
+      setError(err instanceof ApiError && err.status === 401 ? 'That email and password don’t match an account.' : (err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -50,17 +61,59 @@ function Gate({ onUnlock }: { onUnlock: () => void }) {
     <main className="gate">
       <form onSubmit={submit} className="gate-form">
         <h1 className="wordmark">Journey Agent</h1>
-        <p>Paste the admin token. It’s the <code>ADMIN_TOKEN</code> value set on the server, and it stays in this tab only.</p>
-        <label htmlFor="token">Admin token</label>
-        <input id="token" type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
+        <p>{creating ? 'Create an account. You get your own workspace for your agents.' : 'Sign in to manage your agents.'}</p>
+        {google && (
+          <>
+            <button type="button" className="google" onClick={() => login.google().catch((err: Error) => setError(err.message))}>
+              <svg viewBox="0 0 18 18" aria-hidden="true" width="18" height="18"><path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.97 10.72a5.4 5.4 0 0 1 0-3.44V4.95H.96a9 9 0 0 0 0 8.1l3.01-2.33z"/><path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"/></svg>
+              Continue with Google
+            </button>
+            <p className="or"><span>or with email</span></p>
+          </>
+        )}
+        {creating && (
+          <>
+            <label htmlFor="name">Your name</label>
+            <input id="name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
+          </>
+        )}
+        <label htmlFor="email">Email</label>
+        <input id="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus={!google} />
+        <label htmlFor="password">Password</label>
+        <input id="password" type="password" autoComplete={creating ? 'new-password' : 'current-password'} minLength={creating ? 10 : undefined} value={password} onChange={(e) => setPassword(e.target.value)} required />
+        {creating && <p className="hint">At least 10 characters. There’s no password reset yet, so keep it somewhere safe.</p>}
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="primary" disabled={!value.trim() || busy}>{busy ? 'Checking…' : 'Open dashboard'}</button>
+        <button className="primary" disabled={busy}>{busy ? 'One moment…' : creating ? 'Create account' : 'Sign in'}</button>
+        <button type="button" className="link" onClick={() => (setCreating(!creating), setError(''))}>
+          {creating ? 'I already have an account' : 'Create an account'}
+        </button>
       </form>
     </main>
   );
 }
 
-function Shell({ onLock }: { onLock: () => void }) {
+/** Agents from before login belong to nobody; whoever knows the server's old ADMIN_TOKEN can move them into their workspace. */
+function Claim({ count, onClaimed }: { count: number; onClaimed: () => void }) {
+  const [value, setValue] = useState('');
+  const [error, setError] = useState('');
+  const claim = (e: FormEvent) => {
+    e.preventDefault();
+    api.claim(value.trim()).then(onClaimed, (err: Error) => setError(err.message));
+  };
+  return (
+    <form className="claim" onSubmit={claim}>
+      <p><strong>{count} {count === 1 ? 'agent was' : 'agents were'} made before sign-in existed.</strong> Paste the server’s <code>ADMIN_TOKEN</code> to move {count === 1 ? 'it' : 'them'} into your workspace.</p>
+      <div className="row">
+        <label htmlFor="claim-token" className="visually-hidden">Admin token</label>
+        <input id="claim-token" type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Admin token" />
+        <button className="primary" disabled={!value.trim()}>Claim</button>
+      </div>
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
+  );
+}
+
+function Shell({ me, onMe, onLock }: { me: Me; onMe: () => void; onLock: () => void }) {
   const [route, setRoute] = useState(parseRoute);
   const [agents, setAgents] = useState<AgentSummary[] | null>(null);
   const [error, setError] = useState('');
@@ -101,10 +154,14 @@ function Shell({ onLock }: { onLock: () => void }) {
           ))}
         </ul>
         <button className="ghost" onClick={() => go('/agents/new')}>New agent</button>
-        <button className="link lock" onClick={onLock}>Lock dashboard</button>
+        <div className="account">
+          <span className="muted" title={me.email}>{me.name || me.email}</span>
+          <button className="link" onClick={onLock}>Sign out</button>
+        </div>
       </nav>
       <main className="pane">
         {error && <p className="error" role="alert">Couldn’t load agents: {error}</p>}
+        {me.unclaimed > 0 && <Claim count={me.unclaimed} onClaimed={() => (onMe(), refresh())} />}
         {route.creating ? (
           <NewAgent onCreated={(id) => (refresh(), go(`/agents/${encodeURIComponent(id)}`))} taken={agents?.map((a) => a.id) ?? []} />
         ) : route.agentId ? (

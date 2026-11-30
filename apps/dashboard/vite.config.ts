@@ -5,5 +5,6 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   base: '/dashboard/',
   plugins: [react()],
-  server: { proxy: { '/admin': 'http://localhost:8787', '/v1': 'http://localhost:8787' } },
+  // The API checks Origin on writes and sign-in, so the proxy presents the API's own origin.
+  server: { proxy: Object.fromEntries(['/admin', '/api', '/v1'].map((p) => [p, { target: 'http://localhost:8787', headers: { origin: 'http://localhost:8787' } }])) },
 });

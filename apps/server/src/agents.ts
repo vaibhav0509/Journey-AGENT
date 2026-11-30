@@ -25,6 +25,8 @@ export interface Agent {
   conversation: Conversation;
   capabilities: Capabilities;
   journeys: Map<string, JourneyVersion>;
+  /** Owner (plan 6). null: made before login or seeded from a folder, unseen until claimed with ADMIN_TOKEN. Not in agent.json. */
+  workspaceId: string | null;
 }
 
 /** What the chat says and suggests before the visitor types (sent with /config). JSON (snake_case) shape. */
@@ -148,7 +150,7 @@ export function parseAgent(id: string, config: Record<string, any>): Agent {
   const appearance = parseAppearance(config.appearance ?? {}, fail);
   const conversation = parseConversation(config.conversation ?? {}, fail);
   const capabilities = parseCapabilities(config.capabilities ?? {}, fail);
-  return { id, name: config.name.trim(), enabled: config.enabled, systemMd, allowedDomains: domains, limits, appearance, conversation, capabilities, journeys: new Map() };
+  return { id, name: config.name.trim(), enabled: config.enabled, systemMd, allowedDomains: domains, limits, appearance, conversation, capabilities, journeys: new Map(), workspaceId: null };
 }
 
 function parseAppearance(raw: Record<string, any>, fail: (msg: string) => never): Appearance {

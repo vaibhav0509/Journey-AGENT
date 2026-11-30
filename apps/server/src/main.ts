@@ -1,8 +1,10 @@
 // Starts the API: `npm run server` (reads .env).
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
+import pg from 'pg';
 import { loadLlmConfig } from '@journey-agent/llm';
 import { loadAgents } from './agents.ts';
+import { createAuth } from './auth.ts';
 import { migrate } from './migrate.ts';
 import { createApp } from './server.ts';
 import { memoryStore, postgresStore } from './store.ts';
@@ -30,12 +32,27 @@ try {
   const agents = await store.loadAgents();
   const adminToken = process.env.ADMIN_TOKEN || undefined;
   if (adminToken && adminToken.length < 32) throw new Error('ADMIN_TOKEN must be at least 32 characters (e.g. `openssl rand -hex 32`)');
+  // Login turns the dashboard on. Without BETTER_AUTH_SECRET there is no dashboard at all.
+  const secret = process.env.BETTER_AUTH_SECRET || undefined;
+  const baseURL = process.env.BETTER_AUTH_URL || undefined;
+  if (secret && secret.length < 32) throw new Error('BETTER_AUTH_SECRET must be at least 32 characters (e.g. `openssl rand -base64 32`)');
+  if (secret && !baseURL) throw new Error('BETTER_AUTH_URL is required with BETTER_AUTH_SECRET: this server\'s public address, e.g. https://api.example.com');
+  const googleId = process.env.GOOGLE_CLIENT_ID || undefined;
+  const googleSecret = process.env.GOOGLE_CLIENT_SECRET || undefined;
+  if (!!googleId !== !!googleSecret) throw new Error('Set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither');
+  const auth = secret && baseURL
+    ? createAuth({
+      store, secret, baseURL,
+      pool: databaseUrl ? new pg.Pool({ connectionString: databaseUrl, max: 3 }) : undefined,
+      google: googleId && googleSecret ? { clientId: googleId, clientSecret: googleSecret } : undefined,
+    })
+    : undefined;
   const dashboardDir = resolve(import.meta.dirname, '../../dashboard/dist');
   const dashboard = new Map<string, Buffer>();
   const files = await readdir(dashboardDir, { recursive: true, withFileTypes: true }).catch(() => []);
   for (const f of files) if (f.isFile()) dashboard.set(relative(dashboardDir, join(f.parentPath, f.name)), await readFile(join(f.parentPath, f.name)));
-  createApp({ agents, llm, store, widgetJs, adminToken, dashboard: dashboard.size ? dashboard : undefined, trustProxy: process.env.TRUST_PROXY === '1', sandboxAllowLocal: process.env.SANDBOX_ALLOW_LOCAL === '1' }).listen(port, () => {
-    console.log(`API on http://localhost:${port} · model ${llm.model} · agents: ${[...agents.keys()].join(', ') || 'none'} · store: ${databaseUrl ? 'postgres' : 'memory'} · dashboard: ${adminToken && dashboard.size ? `/dashboard` : 'off'}`);
+  createApp({ agents, llm, store, widgetJs, auth, adminToken, dashboard: dashboard.size ? dashboard : undefined, trustProxy: process.env.TRUST_PROXY === '1', sandboxAllowLocal: process.env.SANDBOX_ALLOW_LOCAL === '1' }).listen(port, () => {
+    console.log(`API on http://localhost:${port} · model ${llm.model} · agents: ${[...agents.keys()].join(', ') || 'none'} · store: ${databaseUrl ? 'postgres' : 'memory'} · dashboard: ${auth && dashboard.size ? `/dashboard${googleId ? ' (email + Google)' : ' (email)'}` : 'off (set BETTER_AUTH_SECRET)'}`);
   });
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

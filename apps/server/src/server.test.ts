@@ -5,9 +5,12 @@ import type { AddressInfo } from 'node:net';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_APPEARANCE, DEFAULT_CONVERSATION, loadAgents } from './agents.ts';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { DEFAULT_APPEARANCE, DEFAULT_CONVERSATION, loadAgents, type Agent } from './agents.ts';
+import { createAuth } from './auth.ts';
 import { NO_REPLY_TEXT, OFFER_TEXT, offerable, pickCandidates, systemPrompt } from './chat.ts';
-import { CAP_TEXT, createApp, ERROR_TEXT, TURN_LIMIT_TEXT } from './server.ts';
+import { CAP_TEXT, createApp, ERROR_TEXT, TURN_LIMIT_TEXT, type AppOptions } from './server.ts';
+import { memoryStore } from './store.ts';
 import { replayKey, stepKey } from './sandbox.ts';
 
 const ORIGIN = 'http://localhost:4173';
@@ -31,6 +34,39 @@ const say = (text: string, tokens = 10) => (_b: unknown, res: ServerResponse) =>
   sse(res, [{ choices: [{ delta: { content: text } }] }, { choices: [], usage: { prompt_tokens: tokens, completion_tokens: 0 } }]);
 const callTool = (journeyId: string) => (_b: unknown, res: ServerResponse) =>
   sse(res, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'run_journey', arguments: JSON.stringify({ journey_id: journeyId }) } }] } }] }]);
+
+const SITE = 'http://dash.test'; // the server's public address in these tests (BETTER_AUTH_URL)
+const CLAIM_TOKEN = 'k'.repeat(40);
+
+/**
+ * An app with login on. `owner()` signs a new user up and claims the folder agents with ADMIN_TOKEN;
+ * `user()` signs up someone else. Both return a caller for /admin/v1 with that user's session cookie.
+ */
+async function adminApp(options: Partial<AppOptions> & { agents: Map<string, Agent> }) {
+  const store = options.store ?? memoryStore();
+  const auth = createAuth({ store, secret: randomBytes(32).toString('hex'), baseURL: SITE });
+  // Behind a "proxy", so each sign-up below can come from its own address and stay under the login rate limit (3 per 10 s per IP).
+  const app = createApp({ llm: { baseUrl: 'http://localhost:1/v1', apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 }, log: () => {}, store, auth, adminToken: CLAIM_TOKEN, trustProxy: true, ...options });
+  await new Promise<void>((r) => app.listen(0, r));
+  const url = `http://localhost:${(app.address() as AddressInfo).port}`;
+  const as = (cookie: string) => (method: string, path: string, body?: unknown, origin = SITE) =>
+    fetch(`${url}/admin/v1${path}`, { method, headers: { cookie, origin }, body: body === undefined ? undefined : JSON.stringify(body) });
+  let signUps = 0;
+  const user = async () => {
+    const res = await fetch(`${url}/api/auth/sign-up/email`, {
+      method: 'POST', headers: { origin: SITE, 'content-type': 'application/json', 'x-real-ip': `10.0.0.${++signUps}` },
+      body: JSON.stringify({ name: 'Tester', email: `${randomUUID()}@example.test`, password: 'correct horse battery' }),
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+    return as(res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; '));
+  };
+  const owner = async () => {
+    const call = await user();
+    assert.equal((await call('POST', '/claim', { admin_token: CLAIM_TOKEN })).status, 200);
+    return call;
+  };
+  return { app, url, user, owner, anonymous: as('') };
+}
 
 let api: Server;
 let base: string;
@@ -211,21 +247,29 @@ test('per-IP limit uses X-Real-IP only behind a trusted proxy; /widget.js is ser
   assert.equal((await fetch(`${base}/widget.js`)).status, 404); // no widget passed
 });
 
-test('admin API: off without a token, needs the token, saves agents and journeys that the public API then serves', async () => {
+test('admin API: off without login, needs a session, agents belong to one workspace, claim with ADMIN_TOKEN', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agents-'));
   await writeAgent(dir, 'shop', {});
-  const llmConfig = { baseUrl: 'http://localhost:1/v1', apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 };
-  const TOKEN = 'a'.repeat(40);
-  const app = createApp({ agents: await loadAgents(dir), llm: llmConfig, log: () => {}, adminToken: TOKEN, dashboard: new Map([['index.html', Buffer.from('<h1>dash</h1>')]]) });
-  await new Promise<void>((r) => app.listen(0, r));
-  const url = `http://localhost:${(app.address() as AddressInfo).port}`;
-  const call = (method: string, path: string, body?: unknown, token = TOKEN) =>
-    fetch(`${url}/admin/v1${path}`, { method, headers: { authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const { app, url, user, owner, anonymous } = await adminApp({ agents: await loadAgents(dir), dashboard: new Map([['index.html', Buffer.from('<h1>dash</h1>')]]) });
   try {
-    assert.equal((await fetch(`${base}/admin/v1/agents`)).status, 404, 'off when no token is configured');
-    assert.equal((await call('GET', '/agents', undefined, 'wrong')).status, 401);
-    assert.equal((await fetch(`${url}/admin/v1/agents`)).status, 401);
+    assert.equal((await fetch(`${base}/admin/v1/agents`)).status, 404, 'off when login is not configured');
+    assert.equal((await anonymous('GET', '/agents')).status, 401);
+    assert.deepEqual(await (await anonymous('GET', '/auth')).json(), { google: false }, 'the sign-in page can ask what is offered');
+
+    // Folder agents have no owner: invisible to a new user until they claim them with the old token.
+    const stranger = await user();
+    assert.deepEqual(await (await stranger('GET', '/agents')).json(), []);
+    assert.equal(((await (await stranger('GET', '/me')).json()) as any).unclaimed, 1);
+    assert.equal((await stranger('POST', '/claim', { admin_token: 'wrong' })).status, 403);
+    const call = await owner();
     assert.deepEqual(await (await call('GET', '/agents')).json(), [{ id: 'shop', name: 'shop', enabled: true, allowed_domains: ['localhost'], journeys: 1 }]);
+    // Another workspace's agent looks missing, and its id can't be taken over.
+    assert.equal((await stranger('GET', '/agents/shop')).status, 404);
+    assert.equal((await stranger('GET', '/agents/shop/chats')).status, 404);
+    assert.equal((await stranger('PUT', '/agents/shop', { name: 'x', enabled: true, allowed_domains: ['localhost'], system_md: 'x' })).status, 409);
+    assert.equal((await stranger('DELETE', '/agents/shop/journeys/import-contacts')).status, 404);
+    // A write from another site is refused even with the cookie.
+    assert.equal((await call('POST', '/claim', { admin_token: CLAIM_TOKEN }, 'https://evil.test')).status, 403);
 
     const detail = (await (await call('GET', '/agents/shop')).json()) as Record<string, any>;
     assert.equal(detail.system_md, 'You are the shop assistant.');
@@ -289,7 +333,6 @@ test('admin API: off without a token, needs the token, saves agents and journeys
 test('sandbox API: checks the start page and walkthrough id, and knows only the current sandbox', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agents-'));
   await writeAgent(dir, 'shop', {});
-  const TOKEN = 'b'.repeat(40);
   const started: unknown[] = [];
   // No real browser here; e2e/dashboard.spec.ts drives a real one.
   const journey = { ...JSON.parse(demoJourney), journey_id: 'buy-shoes' };
@@ -297,15 +340,11 @@ test('sandbox API: checks the start page and walkthrough id, and knows only the 
     id: 'fake-id', state: 'recording', close: async () => {}, options: { agentId: 'shop', journeyId: 'buy-shoes' }, passed: undefined as unknown,
     runReplay: async (j: any) => (fake.passed = { key: replayKey(j), shots: { [stepKey(j.steps[0])]: { image: 'abc', box: null } } }, { passed: true }),
   };
-  const app = createApp({
-    agents: await loadAgents(dir), llm: { baseUrl: 'http://localhost:1/v1', apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 },
-    log: () => {}, adminToken: TOKEN, widgetJs: 'window.w=1', startSandbox: async (o) => (started.push(o), fake as never),
-  });
-  await new Promise<void>((r) => app.listen(0, r));
-  const url = `http://localhost:${(app.address() as AddressInfo).port}/admin/v1`;
-  const post = (path: string, body: unknown) => fetch(`${url}${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) });
+  const { app, url, user, owner } = await adminApp({ agents: await loadAgents(dir), widgetJs: 'window.w=1', startSandbox: async (o) => (started.push(o), fake as never) });
+  const call = await owner();
+  const post = (path: string, body: unknown) => call('POST', path, body);
   const ok = { agent_id: 'shop', journey_id: 'buy-shoes', start_url: 'http://localhost:4173/' };
-  const put = (j: unknown) => fetch(`${url}/agents/shop/journeys/buy-shoes`, { method: 'PUT', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(j) });
+  const put = (j: unknown) => call('PUT', '/agents/shop/journeys/buy-shoes', j);
   try {
     const refused = await post('/sandbox', { ...ok, start_url: 'http://169.254.169.254/latest/meta-data' });
     assert.equal(refused.status, 400);
@@ -326,27 +365,31 @@ test('sandbox API: checks the start page and walkthrough id, and knows only the 
     assert.equal((await post('/sandbox/fake-id/replay', { journey: { ...journey, journey_id: 'other' } })).status, 400, 'only this sandbox\'s walkthrough');
     assert.equal((await post('/sandbox/fake-id/replay', { journey })).status, 200);
     assert.equal((await put(journey)).status, 200, 'saves once the same steps replayed');
-    const shots = await (await fetch(`${url}/agents/shop/journeys/buy-shoes/screenshots`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    const shots = await (await call('GET', '/agents/shop/journeys/buy-shoes/screenshots')).json();
     assert.deepEqual(Object.values(shots as object), [{ image: 'abc', box: null }]);
     assert.equal((await put({ ...journey, steps: [{ ...journey.steps[0], narration: 'Reworded.' }, ...journey.steps.slice(1)] })).status, 200, 'text-only edits need no replay');
     assert.equal((await put({ ...journey, steps: journey.steps.slice(1) })).status, 409, 'removing a step changes the replay');
-    assert.equal((await fetch(`${url}/sandbox`, { method: 'POST', body: JSON.stringify(ok) })).status, 401);
+    assert.equal((await fetch(`${url}/admin/v1/sandbox`, { method: 'POST', body: JSON.stringify(ok) })).status, 401);
+    // Another workspace can't reach this browser, start one on this agent, or close it by starting its own.
+    const stranger = await user();
+    assert.equal((await stranger('POST', '/sandbox/fake-id/input', { type: 'click', x: 1, y: 1 })).status, 404);
+    assert.equal((await stranger('POST', '/sandbox', ok)).status, 404);
+    assert.equal((await stranger('PUT', '/agents/their-shop', { name: 'Theirs', enabled: true, allowed_domains: ['localhost'], system_md: 'Hi.' })).status, 200);
+    assert.equal((await stranger('POST', '/sandbox', { ...ok, agent_id: 'their-shop' })).status, 409, 'busy, not replaced');
   } finally {
     app.close();
   }
 });
 
-test('test chat: needs the token, works while the agent is off, sends history, offers walkthroughs', async () => {
+test('test chat: needs a session, works while the agent is off, sends history, offers walkthroughs', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agents-'));
   await writeAgent(dir, 'off', { enabled: false });
-  const TOKEN = 'c'.repeat(40);
   const llmUrl = `http://localhost:${(llm.address() as AddressInfo).port}/v1`;
-  const app = createApp({ agents: await loadAgents(dir), llm: { baseUrl: llmUrl, apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 }, log: () => {}, adminToken: TOKEN });
-  await new Promise<void>((r) => app.listen(0, r));
-  const url = `http://localhost:${(app.address() as AddressInfo).port}/admin/v1/agents`;
-  const chat = (agent: string, body: unknown, token = TOKEN) => fetch(`${url}/${agent}/chat`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+  const { app, owner, anonymous } = await adminApp({ agents: await loadAgents(dir), llm: { baseUrl: llmUrl, apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 } });
+  const call = await owner();
+  const chat = (agent: string, body: unknown, as = call) => as('POST', `/agents/${agent}/chat`, body);
   try {
-    assert.equal((await chat('off', { text: 'hi' }, 'wrong')).status, 401);
+    assert.equal((await chat('off', { text: 'hi' }, anonymous)).status, 401);
     assert.equal((await chat('nope', { text: 'hi' })).status, 404);
     assert.equal((await chat('off', { text: '' })).status, 400);
     assert.equal((await chat('off', { text: 'hi', history: [{ role: 'system', text: 'x' }] })).status, 400, 'only user and assistant lines');
@@ -387,4 +430,21 @@ test('offerable: switched-off walkthroughs are never offered; "this page only" k
   assert.deepEqual(ids('/'), ['import-contacts'], 'the demo journey starts on any page ("*")');
   assert.deepEqual(ids('/pricing'), ['import-contacts', 'pricing']);
   assert.deepEqual(ids(), ['import-contacts', 'pricing'], 'no page (test chat): no page filter');
+});
+
+test('login: the rate limit uses the address the server trusts, wrong passwords are refused', async () => {
+  const { app, url } = await adminApp({ agents: new Map() });
+  const signIn = (password: string, ip = '10.9.9.9') => fetch(`${url}/api/auth/sign-in/email`, {
+    method: 'POST', headers: { origin: SITE, 'content-type': 'application/json', 'x-real-ip': ip },
+    body: JSON.stringify({ email: 'nobody@example.test', password }),
+  });
+  try {
+    assert.equal((await signIn('wrong password 1')).status, 401);
+    await signIn('wrong password 2');
+    await signIn('wrong password 3');
+    assert.equal((await signIn('wrong password 4')).status, 429, 'four tries in 10 s from one address');
+    assert.equal((await signIn('wrong password 5', '10.9.9.10')).status, 401, 'another address has its own limit');
+  } finally {
+    app.close();
+  }
 });

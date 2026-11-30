@@ -1,9 +1,11 @@
-// Public API for the widget (plan 5.2). No login: every request is treated as hostile.
+// Public API for the widget (plan 5.2; no login: every request is treated as hostile), login (/api/auth) and the dashboard API (/admin/v1).
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
 import type { LlmConfig } from '@journey-agent/llm';
 import { JourneyError, parseJourney, type JourneyVersion } from '@journey-agent/step-format';
 import { AgentError, agentSettings, originAllowed, parseAgent, type Agent } from './agents.ts';
+import type { Auth } from './auth.ts';
 import { runTurn, type ServerEvent, type Turn } from './chat.ts';
 import { parseInput, replayKey, Sandbox, stepKey, VIEWPORT, type SandboxOptions } from './sandbox.ts';
 import { memoryStore, type Progress, type Store } from './store.ts';
@@ -32,7 +34,9 @@ export interface AppOptions {
   store?: Store;
   /** The built widget file, served at /widget.js so one host serves both. */
   widgetJs?: string;
-  /** Turns on /admin/v1 (the dashboard's API). shortcut: one shared token until login exists (plan decision #9). */
+  /** Login (auth.ts). Turns on /api/auth and /admin/v1 (the dashboard's API); both are off without it. */
+  auth?: Auth;
+  /** The old shared admin token. Its only use now: a signed-in user who knows it claims the agents nobody owns yet. */
   adminToken?: string;
   /** Built dashboard files by path ("index.html", "assets/…"), served under /dashboard/. */
   dashboard?: Map<string, Buffer>;
@@ -53,7 +57,7 @@ class HttpError extends Error {
   }
 }
 
-export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now, store = memoryStore(now), widgetJs, adminToken, dashboard, trustProxy = false, sandboxAllowLocal = false,
+export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify(e)), now = Date.now, store = memoryStore(now), widgetJs, auth, adminToken, dashboard, trustProxy = false, sandboxAllowLocal = false,
   startSandbox = async (o) => {
     const s = new Sandbox(o);
     await s.start().catch(async (error) => (await s.close(), Promise.reject(error)));
@@ -62,10 +66,10 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
   let sandbox: Sandbox | undefined; // one at a time: each is a whole browser
   // Compare digests so the check takes the same time whatever the guess (and works for any length).
   const adminDigest = adminToken ? createHash('sha256').update(adminToken).digest() : undefined;
-  const isAdmin = (req: IncomingMessage) => {
-    const given = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
-    return !!adminDigest && !!given && timingSafeEqual(adminDigest, createHash('sha256').update(given).digest());
-  };
+  const isAdminToken = (given: unknown) =>
+    !!adminDigest && typeof given === 'string' && timingSafeEqual(adminDigest, createHash('sha256').update(given).digest());
+  const authHandler = auth && toNodeHandler(auth);
+  const selfOrigin = auth && new URL(auth.options.baseURL as string).origin;
   // shortcut: rate-limit windows are per instance; fine for one replica, move to the store if you add more
   const windows = new Map<string, { count: number; resetAt: number }>();
 
@@ -121,12 +125,24 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       return res.end(dashboard.get(file));
     }
 
+    if (url.pathname.startsWith('/api/auth/') && authHandler) {
+      req.headers['x-real-ip'] = ip; // the only address Better Auth's login rate limit reads (auth.ts)
+      return authHandler(req, res);
+    }
+
     if (url.pathname.startsWith('/admin/v1/')) {
-      if (!adminDigest) throw new HttpError(404, 'Not found');
+      if (!auth) throw new HttpError(404, 'Not found');
       const isInput = req.method === 'POST' && url.pathname.endsWith('/input');
       if (!allow(isInput ? `admin-input:${ip}` : `admin:${ip}`, isInput ? SANDBOX_INPUTS_PER_MINUTE : ADMIN_REQUESTS_PER_MINUTE)) throw new HttpError(429, 'Too many requests');
-      if (!isAdmin(req)) throw new HttpError(401, 'Admin token required');
-      return admin(req, res, url.pathname.slice('/admin/v1'.length));
+      // What the sign-in page offers; the only call that works without a session.
+      if (req.method === 'GET' && url.pathname === '/admin/v1/auth') return json(res, 200, { google: !!auth.options.socialProviders?.google });
+      // Cookies ride along on requests from any site; SameSite=Lax stops most, this stops the rest (browsers always send Origin on writes).
+      if (req.method !== 'GET' && origin && origin !== selfOrigin) throw new HttpError(403, 'Requests must come from the dashboard');
+      const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
+      if (!session) throw new HttpError(401, 'Sign in first');
+      // Made at sign-up (auth.ts); made here if that failed, so a user is never stuck without one.
+      const workspace = (await store.workspaceOf(session.user.id)) ?? (await store.createWorkspace(session.user.id, `${session.user.name || session.user.email}'s workspace`));
+      return admin(req, res, url.pathname.slice('/admin/v1'.length), { workspace, user: session.user });
     }
 
     const agentPath = /^\/v1\/agents\/([^/]+)\/(config|journeys\/([^/]+))$/.exec(url.pathname);
@@ -263,10 +279,16 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     return journey;
   };
 
-  const sandboxRoute = async (req: IncomingMessage, res: ServerResponse, path: string) => {
+  /** The agent if this workspace owns it. Others' agents look the same as missing ones (plan 5.2: ownership on every access). */
+  const owned = (id: string | undefined, workspace: string) => {
+    const agent = id === undefined ? undefined : agents.get(id);
+    return agent?.workspaceId === workspace ? agent : undefined;
+  };
+
+  const sandboxRoute = async (req: IncomingMessage, res: ServerResponse, path: string, workspace: string) => {
     if (path === '/sandbox' && req.method === 'POST') {
       const body = await readJson(req);
-      const agent = typeof body.agent_id === 'string' ? agents.get(body.agent_id) : undefined;
+      const agent = owned(typeof body.agent_id === 'string' ? body.agent_id : undefined, workspace);
       if (!agent) throw new HttpError(404, 'Unknown agent');
       const journeyId = String(body.journey_id ?? '');
       if (!JOURNEY_ID.test(journeyId)) throw new HttpError(400, 'Walkthrough id must be lowercase letters, digits and dashes');
@@ -278,6 +300,10 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       }
       if (!/^https?:$/.test(start.protocol) || !agent.allowedDomains.includes(start.hostname)) {
         throw new HttpError(400, `Start page must be on one of this agent's websites: ${agent.allowedDomains.join(', ')}`);
+      }
+      // shortcut: one sandbox browser for the whole server; another workspace's open one is never closed for you
+      if (sandbox && sandbox.state !== 'closed' && agents.get(sandbox.options.agentId)?.workspaceId !== workspace) {
+        throw new HttpError(409, 'The recording browser is in use. Try again in a few minutes.');
       }
       await sandbox?.close('Replaced by a new recording.');
       sandbox = undefined;
@@ -292,7 +318,9 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
 
     const m = /^\/sandbox\/([^/]+)\/(events|input|mode|replay)$|^\/sandbox\/([^/]+)$/.exec(path);
     const current = sandbox;
-    if (!m || !current || current.id !== (m[1] ?? m[3]) || current.state === 'closed') throw new HttpError(404, 'This recording has ended. Start a new one.');
+    if (!m || !current || current.id !== (m[1] ?? m[3]) || current.state === 'closed' || !owned(current.options.agentId, workspace)) {
+      throw new HttpError(404, 'This recording has ended. Start a new one.');
+    }
     const action = m[2];
 
     if (!action && req.method === 'DELETE') {
@@ -369,28 +397,46 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     res.end();
   };
 
-  const admin = async (req: IncomingMessage, res: ServerResponse, path: string) => {
-    if (path.startsWith('/sandbox')) return sandboxRoute(req, res, path);
+  const unclaimed = () => [...agents.values()].filter((a) => a.workspaceId === null);
+
+  const admin = async (req: IncomingMessage, res: ServerResponse, path: string, { workspace, user }: { workspace: string; user: { name: string; email: string } }) => {
+    if (path.startsWith('/sandbox')) return sandboxRoute(req, res, path, workspace);
+    if (req.method === 'GET' && path === '/me') {
+      // `unclaimed` only when there is a token to claim them with.
+      return json(res, 200, { name: user.name, email: user.email, unclaimed: adminDigest ? unclaimed().length : 0 });
+    }
+    if (req.method === 'POST' && path === '/claim') {
+      // Agents from before login (and folder seeds) have no owner; knowing ADMIN_TOKEN proves you ran this server before.
+      if (!isAdminToken((await readJson(req)).admin_token)) throw new HttpError(403, 'That isn’t this server’s ADMIN_TOKEN');
+      const claimed = unclaimed();
+      for (const agent of claimed) {
+        agent.workspaceId = workspace;
+        await store.saveAgent(agent);
+      }
+      log({ event: 'admin_claim', workspace, agents: claimed.map((a) => a.id) });
+      return json(res, 200, { claimed: claimed.map((a) => a.id) });
+    }
     const chat = /^\/agents\/([^/]+)\/chat$/.exec(path);
     if (chat && req.method === 'POST') {
-      const agent = agents.get(decodeURIComponent(chat[1]));
+      const agent = owned(decodeURIComponent(chat[1]), workspace);
       if (!agent) throw new HttpError(404, 'Unknown agent');
       return testChat(req, res, agent);
     }
     const chats = /^\/agents\/([^/]+)\/chats$/.exec(path);
     if (chats && req.method === 'GET') {
-      const agent = agents.get(decodeURIComponent(chats[1]));
+      const agent = owned(decodeURIComponent(chats[1]), workspace);
       if (!agent) throw new HttpError(404, 'Unknown agent');
       return json(res, 200, await store.listChats(agent.id, MONITOR_CHATS));
     }
     if (req.method === 'GET' && path === '/agents') {
-      return json(res, 200, [...agents.values()].map((a) => ({ id: a.id, name: a.name, enabled: a.enabled, allowed_domains: a.allowedDomains, journeys: a.journeys.size })));
+      return json(res, 200, [...agents.values()].filter((a) => a.workspaceId === workspace)
+        .map((a) => ({ id: a.id, name: a.name, enabled: a.enabled, allowed_domains: a.allowedDomains, journeys: a.journeys.size })));
     }
     const m = /^\/agents\/([^/]+)(?:\/journeys\/([^/]+)(\/screenshots)?)?$/.exec(path);
     if (!m) throw new HttpError(404, 'Not found');
     const id = decodeURIComponent(m[1]);
     const journeyId = m[2] && decodeURIComponent(m[2]);
-    const existing = agents.get(id);
+    const existing = owned(id, workspace);
     if (m[3]) {
       if (req.method !== 'GET') throw new HttpError(405, 'Method not allowed');
       const journey = journeyId ? existing?.journeys.get(journeyId) : undefined;
@@ -407,7 +453,10 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     if (!journeyId && req.method === 'PUT') {
       // Create or replace the settings; journeys stay. Saved = live (shortcut: no draft/publish yet, plan 5.7).
       const agent = validated(() => parseAgent(id, body));
+      // Ids are global (they are in the public snippet), so another workspace's id can't be reused.
+      if (!existing && agents.has(id)) throw new HttpError(409, 'An agent with this id already exists. Pick another name.');
       agent.journeys = existing?.journeys ?? new Map();
+      agent.workspaceId = workspace;
       await store.saveAgent(agent);
       agents.set(id, agent);
       log({ event: 'admin_save_agent', agent: id });
