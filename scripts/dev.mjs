@@ -10,7 +10,7 @@ if (mock) children.push(run(['scripts/mock-llm.mjs']));
 children.push(
   run(
     ['--watch-path=apps/server/src', '--watch-path=apps/server/agents', ...(mock ? [] : ['--env-file-if-exists=.env']), 'apps/server/src/main.ts'],
-    mock ? { LLM_BASE_URL: 'http://localhost:4174/v1', LLM_API_KEY: '', LLM_MODEL: 'mock' } : {},
+    mock ? { LLM_BASE_URL: 'http://localhost:4174/v1', LLM_API_KEY: '', LLM_MODEL: 'mock', EMBEDDING_MODEL: 'mock-embed' } : {},
   ),
 );
 const stop = () => children.forEach((c) => c.kill());

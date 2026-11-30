@@ -24,7 +24,7 @@ Humans record what to do and where, the LLM picks which recording fits, code pla
 | `scripts/` | `serve.mjs` (demo site), `dev.mjs` (runs everything), `mock-llm.mjs` (fake model for dev and tests) |
 | `e2e/` | Playwright tests on the demo site |
 
-Not built yet: login, draft/publish/rollback, knowledge. Database: Neon Postgres for chat sessions and token totals. Hosting: Railway (`Dockerfile`). See [PROGRESS.md](PROGRESS.md).
+Not built yet: draft/publish/rollback. Database: Neon Postgres for chat sessions and token totals. Hosting: Railway (`Dockerfile`). See [PROGRESS.md](PROGRESS.md).
 
 ## Run it
 
@@ -80,14 +80,14 @@ The root `Dockerfile` builds one image: the API, which also serves the widget at
 
 `https://<api host>/dashboard`. It is on only when the server has `BETTER_AUTH_SECRET`. Sign in with email and password, or with Google when `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` are set (redirect URI `<BETTER_AUTH_URL>/api/auth/callback/google`). Anyone can create an account; each account gets its own workspace and sees only its own agents. Agents made before login (and new folder seeds) belong to nobody until a signed-in user pastes the server's `ADMIN_TOKEN` in the banner that offers to claim them. Emails aren't verified and there's no password reset yet (no email provider).
 
-- **Instructions**: the agent's `system.md`. **Settings**: name, allowed websites, limits. Saving makes it live at once.
+- **Instructions**: the agent's `system.md`. **Knowledge**: pasted text, PDF/TXT/Markdown files (5 MB) and single web pages the agent answers from (needs `EMBEDDING_MODEL`). Each is split into passages of about 1,000 characters and embedded; every visitor question runs a hybrid search (vector similarity with pgvector plus Postgres full-text, merged by reciprocal rank fusion, as in RAG-Assistant), the best 5 passages go into the prompt as data, and replies cite them as [1]; the widget lists the cited sources under the reply. Up to 2,000 passages per agent. **Settings**: name, allowed websites, limits. Saving makes it live at once.
 - **Turn off / Turn on**: the kill switch, with an in-page confirm.
 - **Walkthroughs**: one editor with the steps on the left and your site in a browser on the right (a Chromium on the server, streamed into the dashboard). **Browse** moves around the site, with your agent's widget added to every page (as the snippet would, unless the site already has it) so you can try the chat and walkthroughs before the tag is live; **Record** hides the widget and turns each click and typed field into a step (same recorder and selector rules as `npm run record`). On the left: title, description, what visitors might ask, start page, and per step the bubble text, "stops if it fails", "only the visitor does this" (destructive), reorder and remove. **Test** plays the steps in the browser and takes a screenshot of each step's element, with form fields blurred. New or changed steps can only be saved after a passing test (the server checks); text-only edits save directly. Every save is a new version, so visitors mid-walkthrough keep the one they started.
 - **Monitor**: visitors' chats from the last 30 days, newest first: when, active or ended, messages, walkthroughs offered and how far each got (started, step N of M, completed, stopped). Click one for the transcript.
 - **Conversation**: opening messages, suggested questions (buttons), other messages on some pages, and a get-started checklist whose items offer walkthroughs. Live preview.
 - **Capabilities**: which walkthroughs the chat may offer, "only walkthroughs that start on the visitor's page", and whether "Show me" or "Do it for me" leads on an offer. Asking before a walkthrough starts is always on.
 - **Test chat**: talk to the agent as a visitor would, also while it is off.
-- **Design**: layout (window or side panel, left or right), chat button (icon, text, or an animated energy orb), chat title and subtitle, colour, greeting bubble, waiting messages, message box text, caption, and pages without the chat, with the real widget drawn live on a stand-in page. Sent to the widget with its config, so the snippet doesn't change; a `data-position` on the snippet still wins.
+- **Design**: layout (window or side panel, left or right), chat button (chat bubble, typing bubble, robot that blinks, button with text, or an energy, fire, lightning or nebula orb) and an optional animation (float, pulse, wiggle; always still for visitors who ask for reduced motion), chat title and subtitle, colour, greeting bubble, waiting messages, message box text, caption, and pages without the chat, with the real widget drawn live on a stand-in page. Sent to the widget with its config, so the snippet doesn't change; a `data-position` on the snippet still wins.
 - **Embed**: the script tag for the site.
 
 Sandbox rules: one at a time; closes after 10 minutes without input or 30 minutes in total; the start page and every page it opens must be on the agent's websites; it can't reach private addresses (localhost, Railway's private network, cloud metadata); no downloads, pop-ups or service workers. Use a test account: what you type passes through the server (typed values are never saved in the walkthrough). `SANDBOX_ALLOW_LOCAL=1` lets it open localhost for local development and tests only; never set it on Railway.
@@ -121,6 +121,8 @@ cp .env.example .env   # then set LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
 npm run llm:check      # sends one message and prints the reply, time and token usage
 ```
 
+`EMBEDDING_MODEL` (optional) turns on the Knowledge tab, using the same provider's `/embeddings` endpoint, e.g. `openai/text-embedding-3-small` on OpenRouter (about $0.02 per million tokens). Changing it later makes existing sources unsearchable until they're added again (vectors from different models don't compare).
+
 Any OpenAI-compatible chat completions endpoint works, cloud or a local Ollama (`http://localhost:11434/v1`, empty key). Until real values are set, the API refuses to start and names the variables to fill in.
 
 ## Agents and system.md
@@ -140,7 +142,7 @@ The server builds the prompt as: `system.md`, then fixed **platform rules** (in 
 | Endpoint | Does |
 | --- | --- |
 | `POST /v1/chat/start` `{agent_id}` | Checks the page's origin and the kill switch, returns a session token (30 min idle expiry) |
-| `POST /v1/chat/message` `{text, path?}` + `Authorization: Bearer <token>` | Streams server-sent events: `text`, `offer`, `error`, `done`. `path` is the visitor's page, for "only this page's walkthroughs" |
+| `POST /v1/chat/message` `{text, path?}` + `Authorization: Bearer <token>` | Streams server-sent events: `text`, `offer`, `sources` (cited knowledge), `error`, `done`. `path` is the visitor's page, for "only this page's walkthroughs" |
 | `POST /v1/chat/event` `{journey_id, status, step}` + `Authorization: Bearer <token>` | Walkthrough progress for Monitor: `started`, `step`, `done`, `stopped`, `failed` |
 | `GET /v1/agents/{id}/config` | `{enabled, name, appearance, conversation, default_mode}`; the widget renders nothing when disabled |
 | `GET /v1/agents/{id}/journeys/{journey_id}` | The published journey |
@@ -152,6 +154,7 @@ The server builds the prompt as: `system.md`, then fixed **platform rules** (in 
 | `GET /admin/v1/agents/<id>/chats` | Monitor: newest 100 chats with a public id, turns and walkthrough progress (never the session token) |
 | `GET /admin/v1/agents/<id>/journeys/<id>/screenshots` | Step screenshots from the test that allowed the last step change, by step id |
 | `/admin/v1/sandbox[/<id>[/events\|input\|mode\|replay]]` | The sandbox browser: start (`{agent_id, journey_id, start_url}`), live events, input, Browse/Record (`{record}`), test a draft (`{journey}`), `DELETE` to close |
+| `/admin/v1/agents/<id>/knowledge[/<source id>]` | Knowledge: `GET` `{enabled, sources}`, `POST` `{kind: 'text', title, text}` \| `{kind: 'file', name, data (base64)}` \| `{kind: 'url', url}`, `DELETE` a source. 10 adds a minute per workspace |
 | `POST /admin/v1/agents/<id>/chat` | Dashboard test chat: `{ history: [{ role, text }], text }`, streams the same events as `/v1/chat/message`. Works while the agent is off; counts toward the daily token budget |
 | `GET /widget.js` | The built widget (when `packages/widget/dist/widget.js` exists) |
 

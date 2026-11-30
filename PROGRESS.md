@@ -176,6 +176,22 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] "Energy orb" chat button (asked for like a Rasengan): a glowing ball in the accent colour with two counter-rotating swirls and a pulsing core, CSS only; still for visitors who prefer reduced motion.
 - [x] Tests: validation (unit), preview shows subtitle and waiting messages (e2e). Totals: 37 unit (+3 with a database), 22 e2e. Widget 20.7 → 25.1 KB.
 
+### Slice 17: knowledge base (plan Phase 6, 5.6; built like RAG-Assistant)
+
+- [x] **Knowledge** tab per agent: add pasted text/Markdown, a PDF/TXT/Markdown file (5 MB, `unpdf` 2.2.1) or one web page (fetched once, public addresses only); list with passages and date; delete with a confirm.
+- [x] Pipeline (`apps/server/src/knowledge.ts`): paragraph-aware chunks of about 1,000 characters with 150 overlap (RAG-Assistant's "semantic" strategy), embedded through the LLM provider's `/embeddings` (`EMBEDDING_MODEL`, `packages/llm/src/embed.ts`). Stored in Neon with pgvector (`006_knowledge.sql`), memory without a database.
+- [x] Every visitor and test-chat question: embed it, hybrid search (pgvector cosine + Postgres full-text, reciprocal rank fusion, k = 60), best 5 passages into the prompt as data. Replies cite [n]; cited sources reach the widget and test chat as a `sources` event ("Sources: …", web pages as links). Embedding tokens count toward the daily budget; a failed search never stops the reply.
+- [x] Limits: 300,000 characters per source, 2,000 passages per agent, 10 adds a minute per workspace. Owner-only on every route.
+- [x] Tests: chunking, PDF/HTML text, private addresses refused, rank fusion and citations (unit); add/list/search/cite/delete, other workspace 404, off without `EMBEDDING_MODEL` (server); hybrid search on memory and on Postgres with pgvector on a throwaway Neon branch (since deleted); dashboard add text + file → test chat cites it → delete, widget sources line (e2e). Totals: 45 unit (+5 with a database), 25 e2e. Widget 27.1 KB.
+- [ ] Not done: re-crawling pages or whole sites, scanned PDFs (OCR), DOCX, a `search_knowledge` tool the model calls itself (retrieval runs on every question instead), reranking, using embeddings for walkthrough matching (still keywords), Monitor showing which passages were used.
+
+### Design update: more chat buttons (2026-11-30, asked for with orb and chatbot-icon references)
+
+- [x] Chat button designs: chat bubble (was a "?"), typing bubble (dots bounce), robot face (eyes blink, antenna glows), button with text, and four orbs: energy (accent colour), fire, lightning, nebula (own colours). CSS only, drawn in the widget's shadow DOM.
+- [x] New `launcher_motion`: still, float, pulse, wiggle, on top of each design's own animation. Everything stops for visitors who prefer reduced motion.
+- [x] Fixed: the round buttons now share one size (56 px, orbs 58 px) with centred content, the text button keeps one line, and the dashboard picker uses equal tiles with a swatch each instead of a switch whose buttons grew with their labels.
+- [x] Tests: validation of both settings (unit); picker → preview shows the lightning orb wiggling and the robot (e2e). Totals: 46 unit (+5 with a database), 25 e2e. Widget 27.1 → 30.4 KB.
+
 ## Demo on vaibhav0509.com: what's left
 
 1. **Record your own walkthroughs** with `npm run record` (needs you at the keyboard; I can't drive the headed browser for you).
@@ -190,7 +206,7 @@ Recommended order:
 2. **Rest of Phase 3:** step telemetry endpoint (`/events`), cost per message (needs model prices), allowed model list per agent, eval runner (question → expected journey) as the publish gate.
 3. **Rest of Phase 4:** start the recorder from the dashboard with a short-lived token (today it is a CLI), masked step screenshots, scheduled replays with alerts (plan 5.8).
 4. **Phase 5 dashboard:** agents, `system.md` editor, journeys editor, draft/publish/rollback with eval and replay gate, kill switch, limits, embed snippet, test chat.
-5. **Phase 6 knowledge** (`search_knowledge` tool, embeddings, which also replaces keyword candidate matching), **Phase 7 launch readiness**, then remote sandbox and Brevo.
+5. **Rest of Phase 6** (embeddings for walkthrough matching too, re-crawl, citations in Monitor), **Phase 7 launch readiness**, then remote sandbox and Brevo.
 
 ## Left out on purpose
 
@@ -198,7 +214,7 @@ Recommended order:
 | --- | --- | --- |
 | `identify()`, `show()` host API | Nothing uses visitor identity yet | When personalisation is needed |
 | Telemetry for walkthroughs started without a chat (host page `startJourney()`) | Progress is attached to a chat session; there is none then | When the host API is used |
-| Per-agent model choice, quick-reply buttons, knowledge and citations (Karumi screens) | Model choice waits for the paid model; citations need Phase 6 knowledge | Phase 3 / Phase 6 |
+| Per-agent model choice, quick-reply buttons (Karumi screens) | Model choice waits for the paid model | Phase 3 |
 | `allowed_domains` for Go to URL in the widget | Widget config only carries `enabled` and `name` today | With telemetry / Phase 5 |
 | Versioned journey URLs (`/versions/{v}`) | Files have one version; the widget already pins the version it started with | Phase 1 database |
 | Draft vs published, rollback, audit log | Needs the database and dashboard | Phases 1 and 5 |
@@ -224,6 +240,9 @@ Recommended order:
 - `server/sandbox.ts`: the sandbox browser runs inside the API process, which holds the LLM key, database URL and admin token; move it to its own service with no secrets before anyone but the owner records. DNS is checked by us, then resolved again by Chromium (DNS rebinding window). No file uploads, drags, or multi-key shortcuts; pop-ups are closed.
 - `server/main.ts`: agent folders only seed new agents and walkthroughs; `npm run replay -- --publish` writes a file, which reaches a database-backed server only for a new walkthrough id.
 - `server/chat.ts`: keyword candidate matching; history = last 10 turns, no summary.
+- `server/server.ts`: one small query per message checks whether the agent has knowledge before embedding the question; cache it if latency shows it.
+- `migrations/006_knowledge.sql`: the vector column has no fixed size, so no ANN index; search scans one agent's chunks (2,000 max).
+- `server/knowledge.ts`: web pages by tag stripping (menus and footers come along); the address is checked, then fetch resolves it again (DNS rebinding window, as in the sandbox).
 - `widget/chat.ts`: the chat token survives page loads in the tab, but the messages don't; the panel starts empty after a page load.
 - `widget/player.ts`: resume timeout fixed at 30 min; Go to URL same origin only.
 - `widget/finder.ts`: implicit ARIA roles for native elements only; no fingerprint matching.

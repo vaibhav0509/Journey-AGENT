@@ -25,7 +25,8 @@ export interface Conversation {
 
 /** The text parts of the agent's appearance settings (apps/server/src/agents.ts Appearance). */
 export interface Look {
-  launcher: 'icon' | 'pill' | 'orb';
+  launcher: 'icon' | 'pill' | 'typing' | 'bot' | 'orb' | 'flame' | 'storm' | 'nebula';
+  launcher_motion: 'none' | 'float' | 'pulse' | 'wiggle';
   launcher_label: string;
   greeting: string;
   placeholder: string;
@@ -49,9 +50,17 @@ export function hiddenOn(pages: string[], path: string) {
   return pages.some((p) => (p.endsWith('/*') ? path === p.slice(0, -2) || path.startsWith(p.slice(0, -1)) : path === p));
 }
 
+/** "Sources:" under a reply: the knowledge it cited. Web pages are links (only http(s), opened in a new tab); text and files are names. */
+function sourceList(sources: { title: string; url: string | null }[]) {
+  const items = sources.map((s) =>
+    s.url && /^https?:\/\//.test(s.url) ? h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer', textContent: s.title }) : h('span', { textContent: s.title }));
+  return h('div', { className: 'sources' }, 'Sources: ', ...items.flatMap((el, i) => (i ? [', ', el] : [el])));
+}
+
 type ServerEvent =
   | { type: 'text'; text: string }
   | { type: 'offer'; journey_id: string; title: string; steps: number }
+  | { type: 'sources'; sources: { title: string; url: string | null }[] }
   | { type: 'error'; message: string }
   | { type: 'done' };
 
@@ -98,8 +107,13 @@ export class Chat {
     if (look?.footer) this.panel.append(h('p', { className: 'foot', textContent: look.footer }));
     this.panel.setAttribute('aria-label', options.title);
     const kind = look?.launcher ?? 'icon';
-    this.launcher = h('button', { type: 'button', className: `launcher ${kind}`, textContent: kind === 'pill' ? look!.launcher_label : kind === 'icon' ? '?' : '', onclick: () => this.toggle() });
-    if (kind === 'orb') this.launcher.append(h('i'), h('i'), h('i')); // two swirls and the core
+    const orb = ['orb', 'flame', 'storm', 'nebula'].includes(kind);
+    this.launcher = h('button', { type: 'button', className: `launcher ${orb && kind !== 'orb' ? `orb ${kind}` : kind} m-${look?.launcher_motion ?? 'none'}`, onclick: () => this.toggle() });
+    // Drawn with CSS (ui.ts): orbs get two swirls and a core, the robot two eyes, the bubbles three dots.
+    if (kind === 'pill') this.launcher.textContent = look!.launcher_label;
+    else if (orb) this.launcher.append(h('i'), h('i'), h('i'));
+    else if (kind === 'bot') this.launcher.append(h('b', { className: 'face' }, h('i'), h('i')));
+    else this.launcher.append(h('b', { className: 'glyph' }, h('i'), h('i'), h('i')));
     this.launcher.setAttribute('aria-label', `Open ${options.title}`);
     ui.dock.append(this.panel, this.launcher);
     if (look?.greeting && !seen()) this.greet(ui, look.greeting);
@@ -225,6 +239,7 @@ export class Chat {
         if (event.type === 'text') reply.textContent += event.text;
         else if (event.type === 'error') reply.textContent = event.message;
         else if (event.type === 'offer') this.offer(event);
+        else if (event.type === 'sources') this.log.append(sourceList(event.sources));
         this.log.scrollTop = this.log.scrollHeight;
       }
     } catch {

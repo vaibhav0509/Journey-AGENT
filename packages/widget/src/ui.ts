@@ -22,26 +22,51 @@ const CSS = `
 .cursor{position:fixed;left:0;top:0;width:0;height:0;border-left:13px solid #161a22;border-top:8px solid transparent;border-bottom:8px solid transparent;filter:drop-shadow(0 0 1.5px #fff);pointer-events:none;z-index:2147483647;transition:transform .5s ease}
 .card{position:fixed;z-index:2147483647;background:#fff;color:#161a22;border:1px solid #d9dde5;border-radius:10px;padding:12px 14px;width:270px;max-width:calc(100vw - 32px);box-shadow:0 8px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:8px}
 .corner{right:16px;bottom:76px}
-.launcher{position:fixed;right:16px;bottom:16px;width:48px;height:48px;border-radius:50%;border:none;background:var(--a,#3346d3);color:#fff;font:600 20px/1 system-ui,sans-serif;z-index:2147483645;box-shadow:0 4px 14px rgba(0,0,0,.2)}
+.launcher{position:fixed;right:16px;bottom:16px;width:56px;height:56px;padding:0;border-radius:50%;border:none;display:grid;place-items:center;overflow:hidden;background:var(--a,#3346d3);color:#fff;font:600 15px/1 system-ui,sans-serif;z-index:2147483645;box-shadow:0 4px 14px rgba(0,0,0,.2);transition:transform .2s;animation:var(--glow,none),var(--move,none)}
+.launcher:hover{transform:scale(1.07)}
+.launcher>*{grid-area:1/1}
 .panel{position:fixed;right:16px;bottom:76px;width:340px;max-width:calc(100vw - 32px);height:440px;max-height:calc(100vh - 100px);display:flex;flex-direction:column;background:#fff;color:#161a22;border:1px solid #d9dde5;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.18);z-index:2147483645}
 .panel header{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid #d9dde5;font-weight:600}
 .log{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
 .msg{padding:7px 10px;border-radius:10px;max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere}
 .msg.user{align-self:flex-end;background:var(--a,#3346d3);color:#fff}
 .msg.bot{align-self:flex-start;background:#eef0f4}
+.sources{align-self:flex-start;font-size:12px;color:#5b6170;margin-top:-4px}.sources a{color:var(--a,#3346d3)}
 .offer{border:1px solid var(--a,#3346d3);border-radius:10px;padding:10px;background:color-mix(in srgb,var(--a,#3346d3) 10%,#fff);display:flex;flex-direction:column;gap:6px}
 .panel form{display:flex;gap:6px;padding:8px;border-top:1px solid #d9dde5}
 .panel input{flex:1;min-width:0;border:1px solid #d9dde5;border-radius:6px;padding:7px 9px}
 :host([data-position=left]) :is(.corner,.launcher,.panel,.greet){left:16px;right:auto}
-.launcher.orb{width:58px;height:58px;padding:0;overflow:hidden;background:radial-gradient(circle,#fff 0 10%,color-mix(in srgb,var(--a,#3346d3) 35%,#fff) 24%,var(--a,#3346d3) 58%,color-mix(in srgb,var(--a,#3346d3) 55%,#000) 100%);box-shadow:0 0 16px 3px color-mix(in srgb,var(--a,#3346d3) 60%,transparent),0 0 38px 10px color-mix(in srgb,var(--a,#3346d3) 25%,transparent);animation:ja-glow 2.4s ease-in-out infinite;transition:transform .2s}
-.launcher.orb:hover{transform:scale(1.08)}
+.launcher.pill{display:block;width:auto;max-width:calc(100vw - 32px);height:48px;padding:0 20px;border-radius:24px;line-height:48px;white-space:nowrap;text-overflow:ellipsis}
+.glyph,.face{position:relative;width:26px;height:20px;background:#fff;border-radius:7px;display:flex;gap:4px;justify-content:center;align-items:center}
+.glyph:after{content:"";position:absolute;left:4px;bottom:-5px;width:8px;height:7px;background:#fff;clip-path:polygon(0 0,100% 0,0 100%)}
+.glyph i{width:4px;height:4px;border-radius:50%;background:var(--a,#3346d3)}
+.typing .glyph i{animation:ja-type 1.2s ease-in-out infinite}.typing .glyph i:nth-child(2){animation-delay:.15s}.typing .glyph i:nth-child(3){animation-delay:.3s}
+.face{width:30px;height:22px;border-radius:8px;gap:8px;margin-top:6px}
+.face:before{content:"";position:absolute;left:14px;top:-6px;width:2px;height:6px;background:#fff}
+.face:after{content:"";position:absolute;left:12px;top:-11px;width:6px;height:6px;border-radius:50%;background:#fff;animation:ja-core 1.6s ease-in-out infinite}
+.face i{width:6px;height:8px;border-radius:3px;background:var(--a,#3346d3);animation:ja-blink 4s infinite}
+.launcher.orb{--o:var(--a,#3346d3);--glow:ja-glow 2.4s ease-in-out infinite;width:58px;height:58px;background:radial-gradient(circle,#fff 0 10%,color-mix(in srgb,var(--o) 35%,var(--h,#fff)) 24%,var(--o) 58%,color-mix(in srgb,var(--o) 55%,#000) 100%);box-shadow:0 0 16px 3px color-mix(in srgb,var(--o) 60%,transparent),0 0 38px 10px color-mix(in srgb,var(--o) 25%,transparent)}
 .orb i{position:absolute;inset:-25%;border-radius:50%;pointer-events:none;mix-blend-mode:screen;background:conic-gradient(transparent 0 18%,rgba(255,255,255,.8) 24%,transparent 31% 50%,rgba(255,255,255,.6) 56%,transparent 63% 80%,rgba(255,255,255,.7) 86%,transparent 92%);animation:ja-spin 1.1s linear infinite}
 .orb i:nth-child(2){inset:6%;opacity:.75;animation-duration:.7s;animation-direction:reverse}
 .orb i:nth-child(3){inset:28%;mix-blend-mode:normal;background:radial-gradient(circle,#fff 0 30%,rgba(255,255,255,0) 72%);animation:ja-core 1.6s ease-in-out infinite}
+.launcher.flame{--o:#ff4d1a;--h:#ffd23f;--glow:ja-flick 1.3s linear infinite}
+.flame i{background:conic-gradient(transparent 0 12%,rgba(255,220,90,.95) 20%,transparent 30% 45%,rgba(255,120,40,.9) 55%,transparent 66% 78%,rgba(255,240,150,.9) 88%,transparent 96%);animation-duration:1.6s}
+.launcher.storm{--o:#1fa8ff;--h:#e6f7ff;--glow:ja-flick .9s steps(3) infinite}
+.storm i{background:conic-gradient(transparent 0 9%,#fff 10% 11.5%,transparent 13% 38%,#e9f9ff 39% 40.5%,transparent 42% 71%,#fff 72% 73%,transparent 75%);animation:ja-spin .8s linear infinite,ja-zap 1.1s steps(1) infinite}
+.launcher.nebula{--o:#8a4dff;--h:#ffb3ec}
+.nebula i{background:conic-gradient(transparent,rgba(255,170,235,.75),transparent 38%,rgba(150,200,255,.7),transparent 72%,rgba(255,255,255,.5),transparent);filter:blur(1.5px);animation-duration:4s}
+.nebula i:nth-child(2){animation-duration:2.6s}
+.m-float{--move:ja-float 3s ease-in-out infinite}.m-pulse{--move:ja-pulse 2.4s ease-in-out infinite}.m-wiggle{--move:ja-wiggle 4s ease-in-out infinite}
 @keyframes ja-spin{to{transform:rotate(360deg)}}
 @keyframes ja-core{50%{transform:scale(1.3);opacity:.75}}
-@keyframes ja-glow{50%{box-shadow:0 0 26px 8px color-mix(in srgb,var(--a,#3346d3) 70%,transparent),0 0 60px 18px color-mix(in srgb,var(--a,#3346d3) 30%,transparent)}}
-.launcher.pill{width:auto;padding:0 18px;border-radius:24px;font-size:15px}
+@keyframes ja-glow{50%{box-shadow:0 0 26px 8px color-mix(in srgb,var(--o) 70%,transparent),0 0 60px 18px color-mix(in srgb,var(--o) 30%,transparent)}}
+@keyframes ja-flick{0%,100%{box-shadow:0 0 16px 3px color-mix(in srgb,var(--o) 60%,transparent),0 0 38px 10px color-mix(in srgb,var(--o) 25%,transparent)}35%{box-shadow:0 0 24px 7px color-mix(in srgb,var(--o) 75%,transparent),0 0 52px 14px color-mix(in srgb,var(--o) 35%,transparent)}60%{box-shadow:0 0 12px 2px color-mix(in srgb,var(--o) 55%,transparent),0 0 30px 8px color-mix(in srgb,var(--o) 20%,transparent)}}
+@keyframes ja-zap{0%,100%{opacity:1}40%{opacity:.25}45%{opacity:1}70%{opacity:.5}}
+@keyframes ja-type{30%{transform:translateY(-3px)}60%{transform:none}}
+@keyframes ja-blink{0%,92%,100%{transform:none}96%{transform:scaleY(.1)}}
+@keyframes ja-float{50%{translate:0 -6px}}
+@keyframes ja-pulse{0%,55%,100%{scale:1}65%{scale:1.12}75%{scale:.97}85%{scale:1.05}}
+@keyframes ja-wiggle{0%,78%,100%{rotate:0deg}82%{rotate:-12deg}86%{rotate:10deg}90%{rotate:-6deg}94%{rotate:3deg}}
 :host([data-layout=panel]) .panel{top:0;bottom:0;right:0;width:380px;height:auto;max-height:none;border-radius:0;border-width:0 0 0 1px}
 :host([data-layout=panel][data-position=left]) .panel{left:0;right:auto;border-width:0 1px 0 0}
 :host([data-layout=panel]) .launcher[aria-expanded=true]{display:none}
@@ -70,7 +95,7 @@ button{cursor:pointer;border:1px solid #d9dde5;background:#fff;color:#161a22;bor
 button.primary{background:var(--a,#3346d3);border-color:var(--a,#3346d3);color:#fff}
 button:focus-visible{outline:2px solid var(--a,#3346d3);outline-offset:2px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.cursor{transition:none}.dots i,.launcher.orb,.orb i{animation:none}.dots i{opacity:.7}}
+@media (prefers-reduced-motion:reduce){.cursor{transition:none}.dots i{animation:none}.launcher,.launcher *,.launcher :before,.launcher :after{animation:none!important}.dots i{opacity:.7}}
 `;
 
 /** Builds an element; strings become text nodes, so nothing is ever parsed as HTML. */

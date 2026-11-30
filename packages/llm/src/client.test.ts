@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { loadLlmConfig, LlmConfigError, LlmError, streamChat, type ChatEvent, type LlmConfig } from './index.ts';
+import { embed, loadLlmConfig, LlmConfigError, LlmError, streamChat, type ChatEvent, type LlmConfig } from './index.ts';
 
 // Mock OpenAI-compatible server: each test sets `handler`; every request body is recorded.
 let handler: (body: any, res: ServerResponse) => void;
@@ -112,6 +112,24 @@ test('config: placeholders are refused with the names to set', () => {
 
 test('config: valid values, empty key allowed for local models, defaults applied', () => {
   assert.deepEqual(loadLlmConfig({ LLM_BASE_URL: 'http://localhost:11434/v1/', LLM_API_KEY: '', LLM_MODEL: 'local' }), {
-    baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'local', fallbackModel: undefined, timeoutMs: 60000, maxOutputTokens: 1024,
+    baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'local', fallbackModel: undefined, timeoutMs: 60000, maxOutputTokens: 1024, embeddingModel: undefined,
   });
+});
+
+test('embed: batches of 64 in input order, tokens summed; no model or a failure throws', async () => {
+  const texts = Array.from({ length: 70 }, (_, i) => `text ${i}`);
+  requests.length = 0;
+  handler = (body, res) => {
+    // Out of order on purpose: results are matched by index.
+    const data = body.input.map((t: string, index: number) => ({ index, embedding: [Number(t.split(' ')[1])] })).reverse();
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data, usage: { prompt_tokens: body.input.length } }));
+  };
+  const result = await embed({ ...config, embeddingModel: 'emb' }, texts);
+  assert.deepEqual(result.vectors.map((v) => v[0]), texts.map((_, i) => i));
+  assert.equal(result.tokens, 70);
+  assert.deepEqual(requests.map((r) => [r.body.model, r.body.input.length, r.auth]), [['emb', 64, 'Bearer test-key'], ['emb', 6, 'Bearer test-key']]);
+
+  await assert.rejects(embed(config, ['x']), /EMBEDDING_MODEL/);
+  handler = (_b, res) => res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: 'bad model' } }));
+  await assert.rejects(embed({ ...config, embeddingModel: 'emb' }, ['x']), (e: LlmError) => /bad model/.test(e.message) && !e.transient);
 });
