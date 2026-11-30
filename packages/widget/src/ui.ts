@@ -33,6 +33,14 @@ const CSS = `
 .panel form{display:flex;gap:6px;padding:8px;border-top:1px solid #d9dde5}
 .panel input{flex:1;min-width:0;border:1px solid #d9dde5;border-radius:6px;padding:7px 9px}
 :host([data-position=left]) :is(.corner,.launcher,.panel,.greet){left:16px;right:auto}
+.launcher.orb{width:58px;height:58px;padding:0;overflow:hidden;background:radial-gradient(circle,#fff 0 10%,color-mix(in srgb,var(--a,#3346d3) 35%,#fff) 24%,var(--a,#3346d3) 58%,color-mix(in srgb,var(--a,#3346d3) 55%,#000) 100%);box-shadow:0 0 16px 3px color-mix(in srgb,var(--a,#3346d3) 60%,transparent),0 0 38px 10px color-mix(in srgb,var(--a,#3346d3) 25%,transparent);animation:ja-glow 2.4s ease-in-out infinite;transition:transform .2s}
+.launcher.orb:hover{transform:scale(1.08)}
+.orb i{position:absolute;inset:-25%;border-radius:50%;pointer-events:none;mix-blend-mode:screen;background:conic-gradient(transparent 0 18%,rgba(255,255,255,.8) 24%,transparent 31% 50%,rgba(255,255,255,.6) 56%,transparent 63% 80%,rgba(255,255,255,.7) 86%,transparent 92%);animation:ja-spin 1.1s linear infinite}
+.orb i:nth-child(2){inset:6%;opacity:.75;animation-duration:.7s;animation-direction:reverse}
+.orb i:nth-child(3){inset:28%;mix-blend-mode:normal;background:radial-gradient(circle,#fff 0 30%,rgba(255,255,255,0) 72%);animation:ja-core 1.6s ease-in-out infinite}
+@keyframes ja-spin{to{transform:rotate(360deg)}}
+@keyframes ja-core{50%{transform:scale(1.3);opacity:.75}}
+@keyframes ja-glow{50%{box-shadow:0 0 26px 8px color-mix(in srgb,var(--a,#3346d3) 70%,transparent),0 0 60px 18px color-mix(in srgb,var(--a,#3346d3) 30%,transparent)}}
 .launcher.pill{width:auto;padding:0 18px;border-radius:24px;font-size:15px}
 :host([data-layout=panel]) .panel{top:0;bottom:0;right:0;width:380px;height:auto;max-height:none;border-radius:0;border-width:0 0 0 1px}
 :host([data-layout=panel][data-position=left]) .panel{left:0;right:auto;border-width:0 1px 0 0}
@@ -62,7 +70,7 @@ button{cursor:pointer;border:1px solid #d9dde5;background:#fff;color:#161a22;bor
 button.primary{background:var(--a,#3346d3);border-color:var(--a,#3346d3);color:#fff}
 button:focus-visible{outline:2px solid var(--a,#3346d3);outline-offset:2px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.cursor{transition:none}.dots i{animation:none;opacity:.7}}
+@media (prefers-reduced-motion:reduce){.cursor{transition:none}.dots i,.launcher.orb,.orb i{animation:none}.dots i{opacity:.7}}
 `;
 
 /** Builds an element; strings become text nodes, so nothing is ever parsed as HTML. */

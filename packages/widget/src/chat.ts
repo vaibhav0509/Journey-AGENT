@@ -25,7 +25,7 @@ export interface Conversation {
 
 /** The text parts of the agent's appearance settings (apps/server/src/agents.ts Appearance). */
 export interface Look {
-  launcher: 'icon' | 'pill';
+  launcher: 'icon' | 'pill' | 'orb';
   launcher_label: string;
   greeting: string;
   placeholder: string;
@@ -70,6 +70,7 @@ export class Chat {
   private busy = false;
   private started = false;
   private suggestionRow: HTMLElement | null = null;
+  private greeting: HTMLElement | null = null;
 
   constructor(ui: Ui, options: ChatOptions) {
     this.options = options;
@@ -96,8 +97,9 @@ export class Chat {
     );
     if (look?.footer) this.panel.append(h('p', { className: 'foot', textContent: look.footer }));
     this.panel.setAttribute('aria-label', options.title);
-    const pill = look?.launcher === 'pill';
-    this.launcher = h('button', { type: 'button', className: pill ? 'launcher pill' : 'launcher', textContent: pill ? look.launcher_label : '?', onclick: () => this.toggle() });
+    const kind = look?.launcher ?? 'icon';
+    this.launcher = h('button', { type: 'button', className: `launcher ${kind}`, textContent: kind === 'pill' ? look!.launcher_label : kind === 'icon' ? '?' : '', onclick: () => this.toggle() });
+    if (kind === 'orb') this.launcher.append(h('i'), h('i'), h('i')); // two swirls and the core
     this.launcher.setAttribute('aria-label', `Open ${options.title}`);
     ui.dock.append(this.panel, this.launcher);
     if (look?.greeting && !seen()) this.greet(ui, look.greeting);
@@ -107,7 +109,8 @@ export class Chat {
   private greet(ui: Ui, text: string) {
     const close = button('×', () => (bubble.remove(), markSeen()));
     close.setAttribute('aria-label', 'Dismiss');
-    const bubble = h('div', { className: 'greet', onclick: (e: Event) => e.target !== close && (bubble.remove(), markSeen(), this.toggle(true)) }, h('p', { textContent: text }), close);
+    const bubble = h('div', { className: 'greet', onclick: (e: Event) => e.target !== close && this.toggle(true) }, h('p', { textContent: text }), close);
+    this.greeting = bubble;
     ui.dock.append(bubble);
   }
 
@@ -115,7 +118,10 @@ export class Chat {
   demo(name: string) {
     const c = this.options.conversation;
     if (!c?.starters.length && !c?.checklist.items.length) this.bubble('bot', `Hi! I'm ${name}. Ask me anything about this site.`);
+    const greeting = this.greeting;
+    this.greeting = null; // the preview shows the greeting and the open chat together
     this.toggle(true);
+    this.greeting = greeting;
     if (c?.suggestions.length || c?.checklist.items.length) return; // the author's opening is the preview
     this.bubble('user', 'How do I get in touch?');
     this.bubble('bot', 'I can show you where the contact form is.');
@@ -126,6 +132,7 @@ export class Chat {
   toggle(open = this.panel.hidden) {
     this.panel.hidden = !open;
     this.launcher.setAttribute('aria-expanded', String(open));
+    if (open && this.greeting) (this.greeting.remove(), (this.greeting = null), markSeen()); // it sits where the chat opens
     if (open && !this.started) this.start();
     if (open) this.input.focus();
   }

@@ -10,6 +10,7 @@ test.beforeEach(async ({ page }) => {
       json: {
         ...config,
         default_mode: 'drive',
+        appearance: { ...config.appearance, greeting: 'Need a hand?' },
         conversation: {
           starters: ['Welcome to the demo shop.'],
           suggestions: ['How do I import contacts?'],
@@ -46,4 +47,16 @@ test('a checklist item offers its walkthrough; finished ones are ticked', async 
   await page.reload();
   await page.getByRole('button', { name: 'Open Demo shop helper' }).click();
   await expect(panel(page).getByText('1 of 1 done')).toBeVisible();
+});
+
+test('the greeting closes when the chat opens; an expired chat starts a new one instead of an error', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => sessionStorage.setItem('journey-agent:chat:demo', 'expired-token'));
+  await page.reload();
+  await expect(page.locator('journey-agent-root .greet')).toBeVisible();
+  await page.getByRole('button', { name: 'Open Demo shop helper' }).click();
+  await expect(page.locator('journey-agent-root .greet')).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Ask a question' }).fill('hello');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(panel(page).getByText('Ask me how to import contacts.')).toBeVisible();
 });

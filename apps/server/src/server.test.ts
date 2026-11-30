@@ -126,7 +126,10 @@ test('a valid run_journey call becomes an offer; nothing else does', async () =>
 test('message: refuses missing tokens, other origins and oversized messages', async () => {
   const t = await token();
   assert.equal((await message(undefined, 'hi')).status, 401);
-  assert.equal((await message('made-up', 'hi')).status, 401);
+  const gone = await message('made-up', 'hi');
+  assert.equal(gone.status, 401);
+  // Readable by the page, so the widget can start a new chat instead of showing a network error.
+  assert.equal(gone.headers.get('access-control-allow-origin'), ORIGIN);
   assert.equal((await message(t, 'hi', 'http://evil.example')).status, 403);
   assert.equal((await message(t, 'x'.repeat(1001))).status, 400);
   assert.equal(llmRequests.length, 0);
@@ -232,10 +235,10 @@ test('admin API: off without a token, needs the token, saves agents and journeys
     assert.equal(((await (await fetch(`${url}/v1/agents/shop/config`)).json()) as { enabled: boolean }).enabled, false, 'kill switch applies at once');
     assert.equal(((await (await call('GET', '/agents/shop')).json()) as any).journeys.length, 1, 'saving settings keeps journeys');
 
-    const looks = { ...settings.appearance, color: '#0B996E', layout: 'panel', greeting: 'Need a hand?', hidden_pages: ['/billing/*'], subtitle: 'Replies in seconds', waiting: ['Thinking…'] };
+    const looks = { ...settings.appearance, color: '#0B996E', layout: 'panel', greeting: 'Need a hand?', hidden_pages: ['/billing/*'], subtitle: 'Replies in seconds', waiting: ['Thinking…'], launcher: 'orb' };
     assert.equal((await call('PUT', '/agents/shop', { ...edited, appearance: looks })).status, 200);
     assert.deepEqual(((await (await fetch(`${url}/v1/agents/shop/config`)).json()) as any).appearance, { ...looks, color: '#0b996e' }, 'the widget gets the new look');
-    for (const bad of [{ color: 'red' }, { layout: 'centered' }, { hidden_pages: ['billing'] }, { placeholder: '' }, { title: 'x'.repeat(41) }, { waiting: ['a', 'b', 'c', 'd', 'e', 'f'] }]) {
+    for (const bad of [{ color: 'red' }, { layout: 'centered' }, { launcher: 'rasengan' }, { hidden_pages: ['billing'] }, { placeholder: '' }, { title: 'x'.repeat(41) }, { waiting: ['a', 'b', 'c', 'd', 'e', 'f'] }]) {
       assert.equal((await call('PUT', '/agents/shop', { ...edited, appearance: { ...looks, ...bad } })).status, 400, JSON.stringify(bad));
     }
     const conversation = {

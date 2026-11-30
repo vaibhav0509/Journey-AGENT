@@ -167,7 +167,7 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     if (req.method === 'POST' && url.pathname === '/v1/chat/message') {
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
       const session = token ? await store.getSession(token, now()) : undefined;
-      if (!token || !session) throw new HttpError(401, 'Chat session expired; start a new one');
+      if (!token || !session) expired(res, origin);
       const agent = agents.get(session.agentId)!;
       if (origin !== session.origin) throw new HttpError(403, 'Wrong origin for this session');
       cors(res, agent, origin);
@@ -227,7 +227,7 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       // Walkthrough progress for the Monitor tab: same session, origin and limits as messages.
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
       const session = token ? await store.getSession(token, now()) : undefined;
-      if (!token || !session) throw new HttpError(401, 'Chat session expired; start a new one');
+      if (!token || !session) expired(res, origin);
       const agent = agents.get(session.agentId)!;
       if (origin !== session.origin) throw new HttpError(403, 'Wrong origin for this session');
       cors(res, agent, origin);
@@ -438,6 +438,15 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       json(res, status, { error: status === 500 ? 'Internal error' : (error as Error).message });
     });
   });
+}
+
+/**
+ * The session is gone, so its agent (and allowed origins) is unknown. The 401 still carries CORS headers: without them the
+ * browser hides it as a network error and the widget can't tell it to start a new chat. The body holds nothing private.
+ */
+function expired(res: ServerResponse, origin: string | undefined): never {
+  if (origin) res.setHeader('access-control-allow-origin', origin).setHeader('vary', 'Origin');
+  throw new HttpError(401, 'Chat session expired; start a new one');
 }
 
 function cors(res: ServerResponse, agent: Agent, origin: string | undefined) {

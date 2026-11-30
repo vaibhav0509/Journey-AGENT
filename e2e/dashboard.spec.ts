@@ -66,6 +66,9 @@ test('design: the preview shows the real widget, and a saved look reaches the wi
   await page.getByLabel('Waiting messages').fill('Looking that up…');
   await expect(preview.getByText('Usually replies in seconds')).toBeVisible();
   await expect(preview.getByText('Looking that up…')).toBeVisible();
+  await page.getByRole('button', { name: 'Energy orb' }).click();
+  await expect(preview.locator('journey-agent-root .launcher.orb')).toHaveCount(1); // hidden while the side panel is open
+  await page.getByRole('button', { name: 'Round icon' }).click();
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText('Saved. It’s live now.')).toBeVisible();
   const look = (await (await request.get('http://localhost:8787/v1/agents/vaibhav/config')).json()).appearance;

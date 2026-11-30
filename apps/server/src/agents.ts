@@ -58,7 +58,8 @@ export interface Appearance {
   /** popover: a chat window above the button; panel: full height along the side. */
   layout: 'popover' | 'panel';
   position: 'right' | 'left';
-  launcher: 'icon' | 'pill';
+  /** orb: an animated energy ball in the accent colour (still when the visitor asks for reduced motion). */
+  launcher: 'icon' | 'pill' | 'orb';
   launcher_label: string;
   /** Shown once per visit next to the button; empty = none. */
   greeting: string;
@@ -168,7 +169,7 @@ function parseAppearance(raw: Record<string, any>, fail: (msg: string) => never)
   }
   choice('layout', ['popover', 'panel']);
   choice('position', ['right', 'left']);
-  choice('launcher', ['icon', 'pill']);
+  choice('launcher', ['icon', 'pill', 'orb']);
   text('launcher_label', 30, true);
   text('greeting', 200);
   text('placeholder', 80, true);

@@ -151,9 +151,15 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] Tests: event endpoint (unit), store listing and progress on memory and on a throwaway Neon branch (since deleted, migration 004 ran on a copy of production), Monitor e2e (a visitor chats and starts a walkthrough on the demo site; the row and transcript show).
 - [ ] Not done from the Karumi screen: language per chat, filters, paging, CSV export.
 
+### Fixes after going live (2026-11-30)
+
+- [x] "Sorry, I can't reach the assistant" after 30 idle minutes: the kept chat token had expired, and the 401 had no CORS headers, so the browser hid it as a network error and the widget never started a new chat. Expired-session 401s now carry CORS headers (they hold nothing private). Server test + e2e (stale token in storage → reply).
+- [x] The greeting bubble stayed over the open chat and blocked its Send button; opening the chat now closes it (the Design preview still shows both).
+
 ### Slice 15: more design options
 
 - [x] Chat title and subtitle in the header; waiting messages shown in turn next to animated dots until the reply starts (dots only when empty; no animation with reduced motion).
+- [x] "Energy orb" chat button (asked for like a Rasengan): a glowing ball in the accent colour with two counter-rotating swirls and a pulsing core, CSS only; still for visitors who prefer reduced motion.
 - [x] Tests: validation (unit), preview shows subtitle and waiting messages (e2e). Totals: 37 unit (+3 with a database), 22 e2e. Widget 20.7 → 25.1 KB.
 
 ## Demo on vaibhav0509.com: what's left
