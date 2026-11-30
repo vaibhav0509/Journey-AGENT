@@ -1,0 +1,14 @@
+{
+  "name": "@journey-agent/server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@journey-agent/llm": "*",
+    "@journey-agent/recorder": "*",
+    "@journey-agent/step-format": "*",
+    "better-auth": "1.7.27",
+    "pg": "8.23.1",
+    "playwright": "1.63.0",
+    "unpdf": "2.2.1"
+  }
+}

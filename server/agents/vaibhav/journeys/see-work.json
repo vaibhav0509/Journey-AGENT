@@ -1,0 +1,72 @@
+{
+  "journey_id": "see-work",
+  "version": 2,
+  "title": "See Vaibhav's projects",
+  "description": "Jump to Featured Work and see both projects: Journey Agent, the assistant on this site, and AI Studio, with where to open it.",
+  "intents": [
+    "see your work",
+    "show me projects",
+    "best project",
+    "portfolio",
+    "journey agent",
+    "this assistant",
+    "ai studio"
+  ],
+  "locale": "en",
+  "start_url": "https://www.vaibhav0509.com/",
+  "steps": [
+    {
+      "id": "go-to-work",
+      "type": "click",
+      "selector": "a[href=\"#work\"]",
+      "fallback_selectors": [
+        "role=link[name=\"See my work\"]"
+      ],
+      "url_pattern": "/",
+      "narration": "Click See my work to jump to the projects.",
+      "destructive": false
+    },
+    {
+      "id": "journey-agent",
+      "type": "highlight",
+      "selector": "role=heading[name=\"Journey Agent\"]",
+      "fallback_selectors": [
+        "#work h3"
+      ],
+      "url_pattern": "/",
+      "narration": "First, Journey Agent: the assistant you're using right now. Instead of only answering, it shows visitors how to do things on the page.",
+      "destructive": false
+    },
+    {
+      "id": "try-journey-agent",
+      "type": "highlight",
+      "selector": "role=button[name=\"Try a walkthrough on this page\"]",
+      "fallback_selectors": [],
+      "url_pattern": "/",
+      "narration": "After this tour, this button starts a short walkthrough so you can see it in action.",
+      "destructive": false
+    },
+    {
+      "id": "ai-studio",
+      "type": "highlight",
+      "selector": "role=heading[name=\"AI Studio\"]",
+      "fallback_selectors": [
+        "#work .group h3"
+      ],
+      "url_pattern": "/",
+      "narration": "Second, AI Studio: a full-stack AI playground, built from scratch over six months and told as a timeline below.",
+      "destructive": false
+    },
+    {
+      "id": "open-project",
+      "type": "highlight",
+      "selector": "a[href=\"https://rag-assistant-pro.vercel.app/\"]",
+      "fallback_selectors": [
+        "role=link[name=\"Open project\"]"
+      ],
+      "url_pattern": "/",
+      "narration": "Open project takes you to the live app. It opens another site, so this walkthrough ends here.",
+      "destructive": false
+    }
+  ]
+}
