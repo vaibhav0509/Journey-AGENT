@@ -156,6 +156,20 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] "Sorry, I can't reach the assistant" after 30 idle minutes: the kept chat token had expired, and the 401 had no CORS headers, so the browser hid it as a network error and the widget never started a new chat. Expired-session 401s now carry CORS headers (they hold nothing private). Server test + e2e (stale token in storage → reply).
 - [x] The greeting bubble stayed over the open chat and blocked its Send button; opening the chat now closes it (the Design preview still shows both).
 
+### Walkthrough update (2026-11-30)
+
+- [x] `see-work` (now "See Vaibhav's projects", version 2) tours both projects on the portfolio: See my work → Journey Agent and its "Try a walkthrough" button → AI Studio → Open project. Replayed against the updated portfolio built locally: all 5 steps found by their main selector. Production keeps its stored copy until it is replaced (folder files only seed missing walkthroughs).
+
+### Slice 16: login and workspaces (plan Phase 1, 5.1, decision #9)
+
+- [x] Better Auth 1.7.27, self-hosted (`apps/server/src/auth.ts`): email + password (10+ characters) and "Continue with Google" when its keys are set. Users, sessions and accounts in Neon (`005_auth.sql`, Better Auth's own schema generated for this version); memory without a database. Telemetry off. Login rate limit on (3 tries per 10 s per IP), keyed on the address the server trusts.
+- [x] Workspaces: one per user, made at sign-up (plan 6). Every `/admin/v1` route checks the agent's `workspace_id`; other workspaces' agents look missing, their ids can't be reused, and their sandbox can't be reached or replaced.
+- [x] Writes with a foreign `Origin` are refused (cookie sessions); Google can't take over a password account with the same email (Better Auth's default: linking needs a verified email, and ours never are).
+- [x] `ADMIN_TOKEN` no longer opens the dashboard: a signed-in user pastes it once to claim agents made before login.
+- [x] Dashboard: sign-in / create account page, Google button when offered, account and Sign out in the rail, claim banner.
+- [x] Tests: sessions, workspace isolation on every admin route type, claim, foreign origin, sandbox across workspaces, login rate limit (unit); workspace store on memory and on a throwaway Neon branch, plus a real sign-up/sign-in through Better Auth on Postgres (since deleted); sign-up → empty workspace → sign out → wrong password → sign in (e2e). Totals: 39 unit (+4 with a database), 23 e2e.
+- [ ] Not done: email verification and password reset (need an email provider), invites and more than one person per workspace, roles, audit log (plan 5.2), account deletion.
+
 ### Slice 15: more design options
 
 - [x] Chat title and subtitle in the header; waiting messages shown in turn next to animated dots until the reply starts (dots only when empty; no animation with reduced motion).
@@ -203,7 +217,9 @@ Recommended order:
 - `server/server.ts`: per-minute rate-limit windows in memory, per instance; move to the store before running more than one replica.
 - `server/store.ts`: chats are kept 30 days for Monitor and deleted when a new chat starts; make retention a setting (plan 10) and move deletion to a scheduled job if traffic grows.
 - `server/server.ts`: Monitor lists the newest 100 chats, no paging or filters.
-- `server/server.ts`: one shared `ADMIN_TOKEN` instead of login; dashboard saves go live at once (no draft/publish) and the last save wins if two tabs edit the same thing.
+- `server/server.ts`: dashboard saves go live at once (no draft/publish) and the last save wins if two tabs edit the same thing.
+- `server/auth.ts`: no email provider, so addresses aren't verified and there's no password reset; login rate limits in memory, per instance.
+- `server/server.ts`: one sandbox browser for the whole server; while one workspace records, others get "in use".
 - `server/store.ts`: step screenshots are base64 JPEGs in Postgres (about 100 KB each); move to object storage if walkthroughs get many steps.
 - `server/sandbox.ts`: the sandbox browser runs inside the API process, which holds the LLM key, database URL and admin token; move it to its own service with no secrets before anyone but the owner records. DNS is checked by us, then resolved again by Chromium (DNS rebinding window). No file uploads, drags, or multi-key shortcuts; pop-ups are closed.
 - `server/main.ts`: agent folders only seed new agents and walkthroughs; `npm run replay -- --publish` writes a file, which reaches a database-backed server only for a new walkthrough id.
@@ -220,4 +236,5 @@ Recommended order:
 - Plan section 8: #1 dashboard component library, #9 auth, #11 observability tools. (#3 backend: TypeScript on `node:http` so far; #6 LLM interface: OpenAI-compatible.)
 - All values the plan marks "to set": the limits in `agent.json`, size budget, retention, eval threshold, mobile width, replay frequency.
 - Widget look, conversation settings, capabilities and Monitor (Slices 12 to 15) came from the Karumi screens, not the plan; add them to the plan.
-- Chat retention: 30 days is a placeholder. Monitor shows visitors' messages to anyone with the admin token, which makes login (decision #9) more urgent.
+- Chat retention: 30 days is a placeholder.
+- Who may sign up: anyone today. Consider an allow-list or invites before sharing the URL, since every account can spend our LLM budget through test chat and its own agents.

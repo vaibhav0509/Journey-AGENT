@@ -36,7 +36,9 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 - Widget looks (`appearance`), `conversation` and `capabilities` in `agents.ts` are validated by `parseAgent()`; `/config` sends only what the widget shows (never `off_journeys`). The widget renders every text with `textContent`.
 - Suggestions, checklist items and `default_mode` only change what is offered or which button leads. Never add a setting that starts a walkthrough without the visitor's click ("Ask before starting" is not configurable).
 - Monitor never sees session tokens: chats are listed by their public `id`. Walkthrough progress comes only through `/v1/chat/event` with the chat's token and origin.
-- `/admin/v1` is off unless `ADMIN_TOKEN` is set, and every request needs it. This is a stopgap for login (decision #9), not a replacement.
+- Login is Better Auth (`apps/server/src/auth.ts`, decision #9), self-hosted, users and sessions in our Postgres. `/admin/v1` and `/api/auth` are off unless `BETTER_AUTH_SECRET` is set. Don't call Better Auth from anywhere else, and don't change the auth tables in `005_auth.sql` by hand: regenerate them with its `getMigrations()` for the pinned version.
+- Every `/admin/v1` route gets the caller's workspace from the session and touches only agents with that `workspaceId` (`owned()` in `server.ts`); another workspace's agent answers like a missing one. Add an authorization test for every new admin route (plan 5.2).
+- Admin writes refuse a foreign `Origin` (the session is a cookie). `ADMIN_TOKEN` now only claims agents nobody owns; never let it read or write anything else.
 - Saving a walkthrough always raises its version (resume safety). Keep the kill switch's in-page confirm; no browser dialogs.
 - e2e tests for the dashboard change only the `vaibhav` agent; the widget tests use `demo` in parallel.
 
@@ -66,7 +68,7 @@ npm run llm:check  # one real call with the model in .env (manual, costs tokens)
 npm run record -- <url> --agent <id> --journey <id>   # record a walkthrough (opens Chrome)
 npm run replay -- --agent <id> --journey <id> [--publish | --published]
 npm run try -- <url> --agent <id> [--position left]   # try an agent on a real site
-npm run dashboard  # dashboard dev server :5173 (needs the API with ADMIN_TOKEN)
+npm run dashboard  # dashboard dev server :5173 (needs the API with BETTER_AUTH_SECRET)
 ```
 
 All three checks must pass before you call a change done. CI (`.github/workflows/ci.yml`) runs the same.

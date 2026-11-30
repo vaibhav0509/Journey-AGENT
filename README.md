@@ -69,7 +69,7 @@ Opens the site in Chrome with the widget injected and starts the local API (real
 The root `Dockerfile` builds one image: the API, which also serves the widget at `/widget.js`. Same pattern as any Docker host.
 
 1. New Railway project → deploy from the GitHub repo. Railway builds the `Dockerfile` it finds at the root.
-2. Variables: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED` (copy from your `.env`; never commit it), `TRUST_PROXY=1`, and `ADMIN_TOKEN` (`openssl rand -hex 32`) to turn on the dashboard. Railway sets `PORT`.
+2. Variables: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED` (copy from your `.env`; never commit it), `TRUST_PROXY=1`, `BETTER_AUTH_SECRET` (`openssl rand -base64 32`) and `BETTER_AUTH_URL` (the service's public https URL) to turn on the dashboard, optionally `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for "Continue with Google", and `ADMIN_TOKEN` to claim agents made before login. Railway sets `PORT`.
 3. Settings → Networking → generate a domain. Check `https://<domain>/health` returns `{"ok":true}`.
 4. Keep **one replica**: sessions are in Postgres, but the per-minute rate limits are still per instance.
 5. On the site: `<script src="https://<domain>/widget.js" data-api="https://<domain>" data-agent="vaibhav" data-position="left" async></script>`. The site's hostname must be in the agent's `allowed_domains`.
@@ -78,7 +78,7 @@ The root `Dockerfile` builds one image: the API, which also serves the widget at
 
 ## Dashboard
 
-`https://<api host>/dashboard`. It is on only when the server has `ADMIN_TOKEN` (32+ characters); you paste that token once per browser tab. There is no login yet (plan decision #9): anyone with the token can edit every agent, so keep it secret.
+`https://<api host>/dashboard`. It is on only when the server has `BETTER_AUTH_SECRET`. Sign in with email and password, or with Google when `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` are set (redirect URI `<BETTER_AUTH_URL>/api/auth/callback/google`). Anyone can create an account; each account gets its own workspace and sees only its own agents. Agents made before login (and new folder seeds) belong to nobody until a signed-in user pastes the server's `ADMIN_TOKEN` in the banner that offers to claim them. Emails aren't verified and there's no password reset yet (no email provider).
 
 - **Instructions**: the agent's `system.md`. **Settings**: name, allowed websites, limits. Saving makes it live at once.
 - **Turn off / Turn on**: the kill switch, with an in-page confirm.
@@ -94,7 +94,7 @@ Sandbox rules: one at a time; closes after 10 minutes without input or 30 minute
 
 Agent folders in `apps/server/agents/` seed the store at startup: a new agent or a new walkthrough file is added, but an agent or walkthrough the store already has is **not** overwritten, so dashboard edits survive redeploys. To change an existing one, use the dashboard.
 
-Local development: `npm run server` (with `ADMIN_TOKEN` in `.env`) and `npm run dashboard` (Vite on :5173, proxies to the API).
+Local development: `npm run server` (with `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL=http://localhost:8787` in `.env`) and `npm run dashboard` (Vite on :5173, proxies to the API).
 
 ## Database (Neon Postgres)
 
@@ -145,8 +145,10 @@ The server builds the prompt as: `system.md`, then fixed **platform rules** (in 
 | `GET /v1/agents/{id}/config` | `{enabled, name, appearance, conversation, default_mode}`; the widget renders nothing when disabled |
 | `GET /v1/agents/{id}/journeys/{journey_id}` | The published journey |
 | `GET /health` | `{ok: true}` |
-| `GET /dashboard` | The dashboard (when built and `ADMIN_TOKEN` is set) |
-| `/admin/v1/agents[/<id>[/journeys/<id>]]` | Dashboard API: `GET`, `PUT` (create or replace), `DELETE` a walkthrough. `Authorization: Bearer <ADMIN_TOKEN>` |
+| `GET /dashboard` | The dashboard (when built and `BETTER_AUTH_SECRET` is set) |
+| `/api/auth/*` | Better Auth: `sign-up/email`, `sign-in/email`, `sign-in/social` (Google), `callback/google`, `sign-out`, `get-session`. Session cookie, HttpOnly, SameSite=Lax |
+| `/admin/v1/agents[/<id>[/journeys/<id>]]` | Dashboard API: `GET`, `PUT` (create or replace), `DELETE` a walkthrough. Needs the session cookie; only the caller's workspace's agents |
+| `GET /admin/v1/me`, `GET /admin/v1/auth`, `POST /admin/v1/claim` | Who is signed in (and how many agents are unclaimed); whether Google is offered (no session needed); claim unowned agents with `{admin_token}` |
 | `GET /admin/v1/agents/<id>/chats` | Monitor: newest 100 chats with a public id, turns and walkthrough progress (never the session token) |
 | `GET /admin/v1/agents/<id>/journeys/<id>/screenshots` | Step screenshots from the test that allowed the last step change, by step id |
 | `/admin/v1/sandbox[/<id>[/events\|input\|mode\|replay]]` | The sandbox browser: start (`{agent_id, journey_id, start_url}`), live events, input, Browse/Record (`{record}`), test a draft (`{journey}`), `DELETE` to close |

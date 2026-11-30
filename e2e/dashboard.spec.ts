@@ -1,22 +1,16 @@
 import { expect, test } from '@playwright/test';
 
-// The API serves the built dashboard; playwright.config.ts gives it this token and the memory store.
+import { OWNER_STATE } from './global-setup.ts';
+
+// The API serves the built dashboard with the memory store. global-setup.ts signs the owner in and claims the seeded agents.
 // These tests change the `vaibhav` agent only: the widget tests use `demo` at the same time.
-const TOKEN = 'e2e-admin-token-0123456789abcdef0123';
 const DASH = 'http://localhost:8787/dashboard';
+
+test.use({ storageState: OWNER_STATE });
 
 test.beforeEach(async ({ page }) => {
   await page.goto(DASH);
-  await page.getByLabel('Admin token').fill(TOKEN);
-  await page.getByRole('button', { name: 'Open dashboard' }).click();
   await page.getByRole('link', { name: 'Ask about Vaibhav' }).click();
-});
-
-test('a wrong token is refused', async ({ page }) => {
-  await page.getByRole('button', { name: 'Lock dashboard' }).click();
-  await page.getByLabel('Admin token').fill('wrong');
-  await page.getByRole('button', { name: 'Open dashboard' }).click();
-  await expect(page.getByRole('alert')).toHaveText('That token doesn’t match ADMIN_TOKEN on the server.');
 });
 
 test('editing a walkthrough step is live for the widget, with a new version', async ({ page, request }) => {
@@ -24,7 +18,7 @@ test('editing a walkthrough step is live for the widget, with a new version', as
   const before = (await (await request.get(url)).json()).version;
   const narration = `Scroll down to his work first (${Date.now()}).`;
   await page.getByRole('tab', { name: /Walkthroughs/ }).click();
-  await page.getByRole('button', { name: /See Vaibhav's featured project/ }).click();
+  await page.getByRole('button', { name: /See Vaibhav's projects/ }).click();
   await page.getByLabel('What the bubble says in step 1').fill(narration);
   await page.getByRole('button', { name: 'Save walkthrough' }).click();
   await expect(page.getByText(`Saved as version ${before + 1}. It’s live now.`)).toBeVisible();
@@ -100,12 +94,11 @@ test('conversation and capabilities: saved settings reach the widget config, the
   expect(config.conversation.suggestions).toEqual(['How can I contact you?', 'What do you work on?']);
   expect(config.conversation.checklist.items).toHaveLength(1);
   expect(config.default_mode).toBe('drive');
-  const detail = await (await request.get('http://localhost:8787/admin/v1/agents/vaibhav', { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+  const detail = await (await page.request.get('http://localhost:8787/admin/v1/agents/vaibhav')).json();
   expect(detail.capabilities.off_journeys).toEqual(['contact']);
   // Put it back for the other tests.
-  await request.put('http://localhost:8787/admin/v1/agents/vaibhav', {
-    headers: { authorization: `Bearer ${TOKEN}` },
-    data: { ...detail, conversation: { starters: [], suggestions: [], pages: [], checklist: { title: '', items: [] } }, capabilities: { off_journeys: [], this_page_only: false, default_mode: 'guide' } },
+  await page.request.put('http://localhost:8787/admin/v1/agents/vaibhav', {
+        data: { ...detail, conversation: { starters: [], suggestions: [], pages: [], checklist: { title: '', items: [] } }, capabilities: { off_journeys: [], this_page_only: false, default_mode: 'guide' } },
   });
 });
 
@@ -173,7 +166,7 @@ test('record, test and save a walkthrough in the sandbox browser, with screensho
   const journey = await (await request.get(`http://localhost:8787/v1/agents/${agentId}/journeys/open-contacts`, { headers: { origin: 'http://localhost:4173' } })).json();
   expect(journey.steps.map((s: { selector: string }) => s.selector)).toEqual(['role=link[name="Contacts"]', '[data-testid="import-btn"]']);
   expect(journey.steps[0].narration).toBe('Open your contacts.');
-  const shots = await (await request.get(`http://localhost:8787/admin/v1/agents/${agentId}/journeys/open-contacts/screenshots`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+  const shots = await (await page.request.get(`http://localhost:8787/admin/v1/agents/${agentId}/journeys/open-contacts/screenshots`)).json();
   expect(Object.keys(shots)).toHaveLength(2);
   await page.getByRole('button', { name: 'Close the browser' }).click();
 });
