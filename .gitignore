@@ -1,0 +1,19 @@
+# Installed and built files: npm ci and npm run build recreate them.
+node_modules/
+dist/
+test-results/
+playwright-report/
+.DS_Store
+# Secrets and local state, never on GitHub.
+.env
+.neon
+e2e/.auth/
+
+# Stray copies from a web upload; the real code is in apps/ and packages/.
+/dashboard/
+/demo-site/
+/server/
+/llm/
+/src/
+/public/
+/index.html
