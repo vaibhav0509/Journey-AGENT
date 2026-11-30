@@ -14,7 +14,8 @@ export interface Appearance {
   color: string;
   layout: 'popover' | 'panel';
   position: 'right' | 'left';
-  launcher: 'icon' | 'pill' | 'orb';
+  launcher: 'icon' | 'pill' | 'typing' | 'bot' | 'orb' | 'flame' | 'storm' | 'nebula';
+  launcher_motion: 'none' | 'float' | 'pulse' | 'wiggle';
   launcher_label: string;
   greeting: string;
   placeholder: string;
@@ -60,6 +61,23 @@ export interface ChatRecord {
   turns: { role: 'user' | 'assistant' | 'tool' | 'system'; content: string | null; tool_calls?: { function: { arguments: string } }[] }[][];
   progress: Record<string, { status: 'started' | 'step' | 'done' | 'stopped' | 'failed'; step: number; total: number; at: number }>;
 }
+
+/** One knowledge source (apps/server/src/store.ts KnowledgeSource). */
+export interface KnowledgeSource {
+  id: string;
+  title: string;
+  kind: 'text' | 'file' | 'url';
+  url: string | null;
+  chars: number;
+  chunks: number;
+  model: string;
+  createdAt: number;
+}
+
+export type NewKnowledge =
+  | { kind: 'text'; title: string; text: string }
+  | { kind: 'file'; name: string; data: string } // base64
+  | { kind: 'url'; url: string };
 
 export interface AgentSummary {
   id: string;
@@ -135,6 +153,7 @@ export type SandboxInput =
 export type ChatEvent =
   | { type: 'text'; text: string }
   | { type: 'offer'; journey_id: string; title: string; steps: number }
+  | { type: 'sources'; sources: { title: string; url: string | null }[] }
   | { type: 'error'; message: string }
   | { type: 'done' };
 
@@ -202,6 +221,9 @@ export const api = {
   /** Plays the draft in the sandbox; a pass lets the server save these steps. */
   replaySandbox: (id: string, journey: JourneyVersion) => call<ReplayResult>('POST', `/sandbox/${enc(id)}/replay`, { journey }),
   closeSandbox: (id: string) => call<void>('DELETE', `/sandbox/${enc(id)}`),
+  knowledge: (agentId: string) => call<{ enabled: boolean; sources: KnowledgeSource[] }>('GET', `/agents/${enc(agentId)}/knowledge`),
+  addKnowledge: (agentId: string, source: NewKnowledge) => call<KnowledgeSource>('POST', `/agents/${enc(agentId)}/knowledge`, source),
+  deleteKnowledge: (agentId: string, id: string) => call<void>('DELETE', `/agents/${enc(agentId)}/knowledge/${enc(id)}`),
   deleteJourney: (agentId: string, journeyId: string) => call<void>('DELETE', `/agents/${enc(agentId)}/journeys/${enc(journeyId)}`),
 };
 

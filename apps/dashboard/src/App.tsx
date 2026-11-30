@@ -9,7 +9,7 @@ interface Route {
   creating: boolean;
 }
 
-const TABS: Tab[] = ['monitor', 'instructions', 'walkthroughs', 'conversation', 'capabilities', 'chat', 'design', 'settings', 'embed'];
+const TABS: Tab[] = ['monitor', 'instructions', 'knowledge', 'walkthroughs', 'conversation', 'capabilities', 'chat', 'design', 'settings', 'embed'];
 
 function parseRoute(): Route {
   const [, , id, tab] = location.pathname.replace(/\/+$/, '').split('/').slice(1);

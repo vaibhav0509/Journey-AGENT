@@ -4,6 +4,7 @@ import { api, type ChatLine } from './api.ts';
 
 interface Line extends ChatLine {
   offer?: { title: string; steps: number };
+  sources?: { title: string; url: string | null }[];
   failed?: boolean;
 }
 
@@ -32,6 +33,7 @@ export function TestChat({ agentId, maxChars, enabled }: { agentId: string; maxC
       await api.testChat(agentId, history, message, (ev) => {
         if (ev.type === 'text') update((l) => ({ ...l, text: l.text + ev.text }));
         else if (ev.type === 'offer') update((l) => ({ ...l, offer: { title: ev.title, steps: ev.steps } }));
+        else if (ev.type === 'sources') update((l) => ({ ...l, sources: ev.sources }));
         else if (ev.type === 'error') update((l) => ({ ...l, text: ev.message, failed: true }));
       }, abort.current.signal);
     } catch (err) {
@@ -57,6 +59,7 @@ export function TestChat({ agentId, maxChars, enabled }: { agentId: string; maxC
         {lines.map((l, i) => (
           <div key={i} className={`bubble ${l.role}${l.failed ? ' failed' : ''}`}>
             <p>{l.text || (busy && i === lines.length - 1 ? '…' : '')}</p>
+            {l.sources && <p className="sources">Sources: {l.sources.map((s) => s.title).join(', ')}</p>}
             {l.offer && <p className="offer">Offers the walkthrough <strong>{l.offer.title}</strong> ({l.offer.steps} {l.offer.steps === 1 ? 'step' : 'steps'})</p>}
           </div>
         ))}

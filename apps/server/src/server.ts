@@ -2,13 +2,14 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
-import type { LlmConfig } from '@journey-agent/llm';
+import { embed, LlmError, type LlmConfig } from '@journey-agent/llm';
 import { JourneyError, parseJourney, type JourneyVersion } from '@journey-agent/step-format';
 import { AgentError, agentSettings, originAllowed, parseAgent, type Agent } from './agents.ts';
 import type { Auth } from './auth.ts';
 import { runTurn, type ServerEvent, type Turn } from './chat.ts';
+import { chunkText, fetchPage, fileText, KnowledgeError } from './knowledge.ts';
 import { parseInput, replayKey, Sandbox, stepKey, VIEWPORT, type SandboxOptions } from './sandbox.ts';
-import { memoryStore, type Progress, type Store } from './store.ts';
+import { memoryStore, type KnowledgeSource, type Passage, type Progress, type Store } from './store.ts';
 
 const SESSION_IDLE_MS = 30 * 60_000;
 const MAX_BODY_BYTES = 16 * 1024;
@@ -20,6 +21,12 @@ const ADMIN_REQUESTS_PER_MINUTE = 120;
 const SANDBOX_INPUTS_PER_MINUTE = 3000; // mouse moves arrive about 20 a second
 const JOURNEY_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const WIDGET_REQUESTS_PER_MINUTE = 60;
+const MAX_KNOWLEDGE_BODY_BYTES = 8 * 1024 * 1024; // a 5 MB file, base64 in JSON
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_SOURCE_CHARS = 300_000; // about a 100-page document
+const MAX_AGENT_CHUNKS = 2000; // search scans one agent's chunks (migration 006)
+const KNOWLEDGE_ADDS_PER_MINUTE = 10; // each one pays for embeddings
+const PASSAGES_PER_ANSWER = 5;
 
 export const CAP_TEXT = 'The assistant is not available right now. Please try again later.';
 export const TURN_LIMIT_TEXT = 'This chat has reached its length limit. Reload the page to start a new one.';
@@ -85,6 +92,21 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     return ++w.count <= max;
   };
   const today = () => new Date(now()).toISOString().slice(0, 10);
+
+  /** The agent's passages for a question; none when knowledge is off or empty. A failed search never stops the reply. */
+  const findKnowledge = async (agent: Agent, question: string, signal: AbortSignal): Promise<Passage[]> => {
+    const model = llm.embeddingModel;
+    // shortcut: one small query per message to skip agents without knowledge; cache it if it shows up in latency
+    if (!model || !(await store.listKnowledge(agent.id)).length) return [];
+    try {
+      const { vectors, tokens } = await embed(llm, [question], signal);
+      await store.addTokens(agent.id, today(), tokens);
+      return await store.searchKnowledge(agent.id, model, question, vectors[0], PASSAGES_PER_ANSWER);
+    } catch (error) {
+      if (!signal.aborted) log({ level: 'error', event: 'knowledge_search_error', agent: agent.id, error: (error as Error).message });
+      return [];
+    }
+  };
 
   const route = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://api');
@@ -221,7 +243,8 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
         res.on('close', () => abort.abort()); // visitor left: stop paying for the reply
         const started = now();
         try {
-          const result = await runTurn(llm, agent, session.turns, text, send, abort.signal, path);
+          const knowledge = await findKnowledge(agent, text, abort.signal);
+          const result = await runTurn(llm, agent, session.turns, text, send, abort.signal, path, knowledge);
           turn = result.turn;
           await store.addTokens(agent.id, today(), (result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0));
           log({ event: 'message', agent: agent.id, model: result.model, tokens_in: result.usage?.inputTokens, tokens_out: result.usage?.outputTokens, ms: now() - started });
@@ -383,7 +406,7 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       const abort = new AbortController();
       res.on('close', () => abort.abort());
       try {
-        const result = await runTurn(llm, agent, turns, text, send, abort.signal);
+        const result = await runTurn(llm, agent, turns, text, send, abort.signal, undefined, await findKnowledge(agent, text, abort.signal));
         await store.addTokens(agent.id, today(), (result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0));
         log({ event: 'test_message', agent: agent.id, model: result.model, tokens_in: result.usage?.inputTokens, tokens_out: result.usage?.outputTokens });
       } catch (error) {
@@ -395,6 +418,61 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     }
     send({ type: 'done' });
     res.end();
+  };
+
+  /** Knowledge tab (plan 5.6): list, add (pasted text, a file or a web page) and delete an agent's sources. */
+  const knowledgeRoute = async (req: IncomingMessage, res: ServerResponse, agent: Agent, sourceId: string | undefined, workspace: string) => {
+    if (req.method === 'GET' && !sourceId) return json(res, 200, { enabled: !!llm.embeddingModel, sources: await store.listKnowledge(agent.id) });
+    if (req.method === 'DELETE' && sourceId) {
+      if (!(await store.deleteKnowledge(agent.id, sourceId))) throw new HttpError(404, 'Unknown source');
+      log({ event: 'admin_delete_knowledge', agent: agent.id, source: sourceId });
+      res.writeHead(204).end();
+      return;
+    }
+    if (req.method !== 'POST' || sourceId) throw new HttpError(405, 'Method not allowed');
+    const model = llm.embeddingModel;
+    if (!model) throw new HttpError(503, 'Knowledge is off on this server: set EMBEDDING_MODEL');
+    if (!allow(`knowledge:${workspace}`, KNOWLEDGE_ADDS_PER_MINUTE)) throw new HttpError(429, 'Too many uploads; wait a minute');
+    const body = await readJson(req, MAX_KNOWLEDGE_BODY_BYTES);
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+    let source: { title: string; kind: KnowledgeSource['kind']; url: string | null; text: string };
+    try {
+      if (body.kind === 'text') {
+        source = { title: str(body.title).trim(), kind: 'text', url: null, text: str(body.text) };
+        if (!source.title) throw new KnowledgeError('Give the text a title; answers cite it');
+      } else if (body.kind === 'file') {
+        const data = Buffer.from(str(body.data), 'base64');
+        if (data.length > MAX_FILE_BYTES) throw new KnowledgeError('Files can be 5 MB at most');
+        source = { title: str(body.name).trim(), kind: 'file', url: null, text: await fileText(str(body.name), data) };
+      } else if (body.kind === 'url') {
+        const page = await fetchPage(str(body.url).trim(), sandboxAllowLocal);
+        source = { title: page.title, kind: 'url', url: page.url, text: page.text };
+      } else {
+        throw new KnowledgeError('Unknown kind of source');
+      }
+    } catch (error) {
+      if (error instanceof KnowledgeError) throw new HttpError(400, error.message);
+      throw error;
+    }
+    const text = source.text.trim();
+    if (!text) throw new HttpError(400, 'No text found in it');
+    if (text.length > MAX_SOURCE_CHARS) throw new HttpError(400, `That’s ${text.length.toLocaleString('en')} characters; ${MAX_SOURCE_CHARS.toLocaleString('en')} at most. Split it into parts.`);
+    const chunks = chunkText(text);
+    if (!chunks.length) throw new HttpError(400, 'No text found in it');
+    const used = (await store.listKnowledge(agent.id)).reduce((n, s) => n + s.chunks, 0);
+    if (used + chunks.length > MAX_AGENT_CHUNKS) throw new HttpError(400, 'This agent’s knowledge is full. Delete a source first.');
+    let vectors: number[][];
+    try {
+      const result = await embed(llm, chunks);
+      vectors = result.vectors;
+      log({ event: 'admin_add_knowledge', agent: agent.id, kind: source.kind, chunks: chunks.length, embedding_tokens: result.tokens });
+    } catch (error) {
+      if (error instanceof LlmError) throw new HttpError(502, `The embedding provider failed: ${error.message}`);
+      throw error;
+    }
+    const saved = await store.addKnowledge(agent.id, { title: source.title.slice(0, 200) || 'Untitled', kind: source.kind, url: source.url, chars: text.length, model },
+      chunks.map((c, i) => ({ text: c, embedding: vectors[i] })));
+    return json(res, 200, saved);
   };
 
   const unclaimed = () => [...agents.values()].filter((a) => a.workspaceId === null);
@@ -427,6 +505,12 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       const agent = owned(decodeURIComponent(chats[1]), workspace);
       if (!agent) throw new HttpError(404, 'Unknown agent');
       return json(res, 200, await store.listChats(agent.id, MONITOR_CHATS));
+    }
+    const kn = /^\/agents\/([^/]+)\/knowledge(?:\/([^/]+))?$/.exec(path);
+    if (kn) {
+      const agent = owned(decodeURIComponent(kn[1]), workspace);
+      if (!agent) throw new HttpError(404, 'Unknown agent');
+      return knowledgeRoute(req, res, agent, kn[2] && decodeURIComponent(kn[2]), workspace);
     }
     if (req.method === 'GET' && path === '/agents') {
       return json(res, 200, [...agents.values()].filter((a) => a.workspaceId === workspace)

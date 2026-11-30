@@ -3,14 +3,15 @@ import { useEffect, useState } from 'react';
 import { api, type AgentDetail, type AgentSettings, type Limits } from './api.ts';
 import { CapabilitiesForm, ConversationForm } from './Conversation.tsx';
 import { Design } from './Design.tsx';
+import { Knowledge } from './Knowledge.tsx';
 import { Monitor } from './Monitor.tsx';
 import { TestChat } from './TestChat.tsx';
 import { Walkthroughs } from './Walkthroughs.tsx';
 
-export type Tab = 'monitor' | 'instructions' | 'walkthroughs' | 'conversation' | 'capabilities' | 'chat' | 'design' | 'settings' | 'embed';
+export type Tab = 'monitor' | 'instructions' | 'knowledge' | 'walkthroughs' | 'conversation' | 'capabilities' | 'chat' | 'design' | 'settings' | 'embed';
 
 const TAB_LABELS: Record<Tab, string> = {
-  monitor: 'Monitor', instructions: 'Instructions', walkthroughs: 'Walkthroughs', conversation: 'Conversation', capabilities: 'Capabilities',
+  monitor: 'Monitor', instructions: 'Instructions', knowledge: 'Knowledge', walkthroughs: 'Walkthroughs', conversation: 'Conversation', capabilities: 'Capabilities',
   chat: 'Test chat', design: 'Design', settings: 'Settings', embed: 'Embed',
 };
 const SAVED_TABS: Tab[] = ['instructions', 'conversation', 'capabilities', 'settings', 'design'];
@@ -79,6 +80,7 @@ export function AgentPage({ agentId, tab, onTab, onSaved }: { agentId: string; t
             <p className="hint">{draft.system_md.length.toLocaleString()} of {MAX_SYSTEM_MD.toLocaleString()} characters</p>
           </>
         )}
+        {tab === 'knowledge' && <Knowledge agentId={agent.id} />}
         {tab === 'settings' && <SettingsForm draft={draft} setDraft={setDraft} />}
         {tab === 'walkthroughs' && <Walkthroughs agentId={agent.id} domains={agent.allowed_domains} journeys={agent.journeys} onChange={(journeys) => setAgent({ ...agent, journeys })} />}
         {tab === 'chat' && <TestChat agentId={agent.id} maxChars={agent.limits.max_message_chars} enabled={agent.enabled} />}

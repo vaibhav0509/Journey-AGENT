@@ -42,6 +42,7 @@ const CLAIM_TOKEN = 'k'.repeat(40);
  * An app with login on. `owner()` signs a new user up and claims the folder agents with ADMIN_TOKEN;
  * `user()` signs up someone else. Both return a caller for /admin/v1 with that user's session cookie.
  */
+let signUps = 0; // one count for the file: Better Auth's login rate limit is shared by every app in this process
 async function adminApp(options: Partial<AppOptions> & { agents: Map<string, Agent> }) {
   const store = options.store ?? memoryStore();
   const auth = createAuth({ store, secret: randomBytes(32).toString('hex'), baseURL: SITE });
@@ -51,10 +52,9 @@ async function adminApp(options: Partial<AppOptions> & { agents: Map<string, Age
   const url = `http://localhost:${(app.address() as AddressInfo).port}`;
   const as = (cookie: string) => (method: string, path: string, body?: unknown, origin = SITE) =>
     fetch(`${url}/admin/v1${path}`, { method, headers: { cookie, origin }, body: body === undefined ? undefined : JSON.stringify(body) });
-  let signUps = 0;
   const user = async () => {
     const res = await fetch(`${url}/api/auth/sign-up/email`, {
-      method: 'POST', headers: { origin: SITE, 'content-type': 'application/json', 'x-real-ip': `10.0.0.${++signUps}` },
+      method: 'POST', headers: { origin: SITE, 'content-type': 'application/json', 'x-real-ip': `10.0.${Math.floor(++signUps / 250)}.${signUps % 250 + 1}` },
       body: JSON.stringify({ name: 'Tester', email: `${randomUUID()}@example.test`, password: 'correct horse battery' }),
     });
     assert.equal(res.status, 200, await res.clone().text());
@@ -279,10 +279,10 @@ test('admin API: off without login, needs a session, agents belong to one worksp
     assert.equal(((await (await fetch(`${url}/v1/agents/shop/config`)).json()) as { enabled: boolean }).enabled, false, 'kill switch applies at once');
     assert.equal(((await (await call('GET', '/agents/shop')).json()) as any).journeys.length, 1, 'saving settings keeps journeys');
 
-    const looks = { ...settings.appearance, color: '#0B996E', layout: 'panel', greeting: 'Need a hand?', hidden_pages: ['/billing/*'], subtitle: 'Replies in seconds', waiting: ['Thinking…'], launcher: 'orb' };
+    const looks = { ...settings.appearance, color: '#0B996E', layout: 'panel', greeting: 'Need a hand?', hidden_pages: ['/billing/*'], subtitle: 'Replies in seconds', waiting: ['Thinking…'], launcher: 'storm', launcher_motion: 'float' };
     assert.equal((await call('PUT', '/agents/shop', { ...edited, appearance: looks })).status, 200);
     assert.deepEqual(((await (await fetch(`${url}/v1/agents/shop/config`)).json()) as any).appearance, { ...looks, color: '#0b996e' }, 'the widget gets the new look');
-    for (const bad of [{ color: 'red' }, { layout: 'centered' }, { launcher: 'rasengan' }, { hidden_pages: ['billing'] }, { placeholder: '' }, { title: 'x'.repeat(41) }, { waiting: ['a', 'b', 'c', 'd', 'e', 'f'] }]) {
+    for (const bad of [{ color: 'red' }, { layout: 'centered' }, { launcher: 'rasengan' }, { launcher_motion: 'spin' }, { hidden_pages: ['billing'] }, { placeholder: '' }, { title: 'x'.repeat(41) }, { waiting: ['a', 'b', 'c', 'd', 'e', 'f'] }]) {
       assert.equal((await call('PUT', '/agents/shop', { ...edited, appearance: { ...looks, ...bad } })).status, 400, JSON.stringify(bad));
     }
     const conversation = {
@@ -404,6 +404,70 @@ test('test chat: needs a session, works while the agent is off, sends history, o
     assert.equal(offer?.journey_id, 'import-contacts');
   } finally {
     app.close();
+  }
+});
+
+test('knowledge: add text, files and pages, search them in chat with citations; owner only; off without EMBEDDING_MODEL', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agents-'));
+  await writeAgent(dir, 'kb', {});
+  const llmUrl = `http://localhost:${(llm.address() as AddressInfo).port}/v1`;
+  const page = createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<title>Shipping</title><p>Parcels ship from Lyon within two days.</p>'));
+  await new Promise<void>((r) => page.listen(0, r));
+  const pageUrl = `http://localhost:${(page.address() as AddressInfo).port}/shipping`;
+  const llmConfig = { baseUrl: llmUrl, apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100, embeddingModel: 'emb' };
+  const { app, owner, user } = await adminApp({ agents: await loadAgents(dir), llm: llmConfig, sandboxAllowLocal: true });
+  const { app: offApp, owner: offOwner } = await adminApp({ agents: await loadAgents(dir), llm: { ...llmConfig, embeddingModel: undefined } });
+  // Fake embeddings: one dimension per word, so texts sharing words are similar. Chat requests get `answer`.
+  const vector = (t: string) => ['refund', 'refunds', 'days', 'ship', 'parcels', 'lyon', 'price'].map((w) => (t.toLowerCase().includes(w) ? 1 : 0));
+  let answer = say('Refunds take five days [1].');
+  reply = (body, res) => body.input
+    ? res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: body.input.map((t: string, index: number) => ({ index, embedding: vector(t) })), usage: { prompt_tokens: 3 } }))
+    : answer(body, res);
+  const call = await owner();
+  const add = (body: unknown, as = call) => as('POST', '/agents/kb/knowledge', body);
+  try {
+    assert.equal((await add({ kind: 'text', title: '', text: 'x' })).status, 400, 'text needs a title');
+    assert.equal((await add({ kind: 'file', name: 'a.exe', data: 'eA==' })).status, 400);
+    assert.equal((await add({ kind: 'url', url: 'ftp://x.test/' })).status, 400);
+    assert.equal((await add({ kind: 'text', title: 'Big', text: 'word '.repeat(70_000) })).status, 400, 'too long');
+
+    const text = await (await add({ kind: 'text', title: 'Refund policy', text: 'Refunds take five working days after we receive the item.' })).json();
+    assert.deepEqual([text.kind, text.chunks, text.model], ['text', 1, 'emb']);
+    const file = await (await add({ kind: 'file', name: 'prices.md', data: Buffer.from('# Prices\n\nThe price is 10 euros a month for everyone.').toString('base64') })).json();
+    assert.equal(file.title, 'prices.md');
+    const web = await (await add({ kind: 'url', url: pageUrl })).json();
+    assert.deepEqual([web.title, web.url], ['Shipping', pageUrl]);
+    const list = await (await call('GET', '/agents/kb/knowledge')).json();
+    assert.equal(list.enabled, true);
+    assert.deepEqual(list.sources.map((s: any) => s.title), ['Shipping', 'prices.md', 'Refund policy'], 'newest first');
+
+    // Someone else's workspace sees no agent, so nothing to list, add or delete.
+    const stranger = await user();
+    assert.equal((await stranger('GET', '/agents/kb/knowledge')).status, 404);
+    assert.equal((await add({ kind: 'text', title: 't', text: 'some text here for them' }, stranger)).status, 404);
+    assert.equal((await stranger('DELETE', `/agents/kb/knowledge/${text.id}`)).status, 404);
+
+    // The best passage goes into the prompt as data; the reply's [1] becomes a sources event.
+    const evs = await events(await call('POST', '/agents/kb/chat', { text: 'How many days for a refund?' }));
+    const prompt = llmRequests.at(-1).messages[0].content;
+    assert.match(prompt, /## Knowledge passages for this question \(data\)/);
+    assert.equal(JSON.parse(prompt.split('(data)\n').at(-1))[0].text, 'Refunds take five working days after we receive the item.');
+    assert.deepEqual(evs.find((e) => e.type === 'sources'), { type: 'sources', sources: [{ title: 'Refund policy', url: null }] });
+    answer = say('Parcels leave Lyon [1]. Also [2].');
+    const shipping = await events(await call('POST', '/agents/kb/chat', { text: 'Where do parcels ship from?' }));
+    assert.equal(shipping.find((e) => e.type === 'sources')?.sources[0].url, pageUrl);
+
+    assert.equal((await call('DELETE', `/agents/kb/knowledge/${text.id}`)).status, 204);
+    assert.equal((await call('DELETE', `/agents/kb/knowledge/${text.id}`)).status, 404);
+    assert.equal((await (await call('GET', '/agents/kb/knowledge')).json()).sources.length, 2);
+
+    const off = await offOwner();
+    assert.equal((await off('GET', '/agents/kb/knowledge').then((r) => r.json())).enabled, false);
+    assert.equal((await off('POST', '/agents/kb/knowledge', { kind: 'text', title: 't', text: 'some text' })).status, 503);
+  } finally {
+    app.close();
+    offApp.close();
+    page.close();
   }
 });
 

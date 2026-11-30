@@ -128,6 +128,43 @@ for (const [name, make] of [
   });
 }
 
+for (const [name, make] of [
+  ['memory', async () => memoryStore()],
+  ['postgres', async () => (await migrate(pgUrl!), postgresStore(pgUrl!))],
+] as const) {
+  test(`${name} store: knowledge per agent, hybrid search, same embedding model only, delete`, { skip: name === 'postgres' && !pgUrl && 'set TEST_DATABASE_URL' }, async () => {
+    const store: Store = await make();
+    const [a, b] = [`k-${randomUUID().slice(0, 8)}`, `k-${randomUUID().slice(0, 8)}`];
+    for (const id of [a, b]) await store.seedAgents(new Map([[id, parseAgent(id, { name: id, enabled: true, allowed_domains: ['x.test'], system_md: 'Hi.' })]]));
+    const source = (title: string, model = 'emb') => ({ title, kind: 'text' as const, url: null, chars: 10, model });
+    try {
+      const refunds = await store.addKnowledge(a, source('Refunds'), [
+        { text: 'Refunds take five working days.', embedding: [1, 0, 0] },
+        { text: 'Gift cards cannot be refunded.', embedding: [0.7, 0.7, 0] },
+      ]);
+      await store.addKnowledge(a, source('Shipping'), [{ text: 'Parcels ship from Lyon.', embedding: [0, 0, 1] }]);
+      await store.addKnowledge(a, source('Old model', 'other'), [{ text: 'Refunds were instant before 2020.', embedding: [1, 0] }]);
+      await store.addKnowledge(b, source('Other agent'), [{ text: 'Refunds are never possible here.', embedding: [1, 0, 0] }]);
+
+      assert.deepEqual((await store.listKnowledge(a)).map((s) => [s.title, s.chunks]), [['Old model', 1], ['Shipping', 1], ['Refunds', 2]]);
+      // Vector and keywords agree on the first refunds chunk; another agent's and another model's chunks never show.
+      const found = await store.searchKnowledge(a, 'emb', 'How long do refunds take?', [1, 0, 0], 5);
+      assert.equal(found[0].text, 'Refunds take five working days.');
+      assert.deepEqual(found[0], { sourceId: refunds.id, title: 'Refunds', url: null, text: 'Refunds take five working days.' });
+      assert.ok(found.every((p) => p.title !== 'Other agent' && p.title !== 'Old model'));
+      // Keywords alone still find a chunk whose vector is far away.
+      assert.ok((await store.searchKnowledge(a, 'emb', 'Lyon', [1, 0, 0], 5)).some((p) => p.text === 'Parcels ship from Lyon.'));
+      assert.equal((await store.searchKnowledge(a, 'emb', 'refunds', [1, 0, 0], 1)).length, 1, 'limit');
+
+      assert.equal(await store.deleteKnowledge(b, refunds.id), false, 'only the owning agent');
+      assert.equal(await store.deleteKnowledge(a, refunds.id), true);
+      assert.deepEqual((await store.searchKnowledge(a, 'emb', 'refunds', [1, 0, 0], 5)).map((p) => p.title), ['Shipping']);
+    } finally {
+      await store.close();
+    }
+  });
+}
+
 test('migrations run once', { skip: !pgUrl && 'set TEST_DATABASE_URL' }, async () => {
   await migrate(pgUrl!);
   assert.deepEqual(await migrate(pgUrl!), []);

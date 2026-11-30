@@ -1,5 +1,5 @@
 // Design: how the widget looks on the site, with the real widget drawn live on a stand-in page (public/preview.html).
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { AgentSettings, Appearance } from './api.ts';
 import { Lines } from './Conversation.tsx';
 
@@ -9,6 +9,12 @@ const LAYOUTS: [Appearance['layout'], Appearance['position'], string][] = [
   ['panel', 'right', 'Side panel, right'],
   ['panel', 'left', 'Side panel, left'],
 ];
+
+const LAUNCHERS: [Appearance['launcher'], string][] = [
+  ['icon', 'Round icon'], ['typing', 'Typing bubble'], ['bot', 'Robot'], ['pill', 'Button with text'],
+  ['orb', 'Energy orb'], ['flame', 'Fire orb'], ['storm', 'Lightning orb'], ['nebula', 'Nebula orb'],
+];
+const MOTIONS: [Appearance['launcher_motion'], string][] = [['none', 'Still'], ['float', 'Float'], ['pulse', 'Pulse'], ['wiggle', 'Wiggle']];
 
 /** The real widget on a stand-in page, redrawn with the unsaved settings on every change. */
 export function Preview({ draft }: { draft: AgentSettings }) {
@@ -54,21 +60,30 @@ export function Design({ draft, onChange }: { draft: AgentSettings; onChange: (a
           ))}
         </fieldset>
 
-        <div className="form-grid two">
-          <div>
-            <span className="label" id="launcher-label">Chat button</span>
-            <div className="segmented" role="group" aria-labelledby="launcher-label">
-              <button type="button" aria-pressed={a.launcher === 'icon'} onClick={() => set('launcher', 'icon')}>Round icon</button>
-              <button type="button" aria-pressed={a.launcher === 'pill'} onClick={() => set('launcher', 'pill')}>Button with text</button>
-              <button type="button" aria-pressed={a.launcher === 'orb'} onClick={() => set('launcher', 'orb')}>Energy orb</button>
-            </div>
+        <div className="launch-field">
+          <span className="label" id="launcher-label">Chat button</span>
+          <div className="launch-pick" role="group" aria-labelledby="launcher-label" style={{ '--pick': color } as CSSProperties}>
+            {LAUNCHERS.map(([kind, label]) => (
+              <button key={kind} type="button" aria-pressed={a.launcher === kind} onClick={() => set('launcher', kind)}>
+                <span className={`swatch ${kind}`} aria-hidden="true" />
+                {label}
+              </button>
+            ))}
           </div>
+          <p className="hint">The preview shows it moving. Orbs other than the energy orb keep their own colours.</p>
           {a.launcher === 'pill' && (
-            <div>
+            <>
               <label htmlFor="launcher-text">Button text</label>
               <input id="launcher-text" maxLength={30} value={a.launcher_label} onChange={(e) => set('launcher_label', e.target.value)} />
-            </div>
+            </>
           )}
+          <span className="label" id="motion-label">Animation</span>
+          <div className="segmented" role="group" aria-labelledby="motion-label">
+            {MOTIONS.map(([m, label]) => (
+              <button key={m} type="button" aria-pressed={a.launcher_motion === m} onClick={() => set('launcher_motion', m)}>{label}</button>
+            ))}
+          </div>
+          <p className="hint">Moves the whole button now and then to catch the eye. Visitors who ask their device for less motion always see it still.</p>
         </div>
 
         <div className="form-grid two">

@@ -51,8 +51,8 @@ try {
   const dashboard = new Map<string, Buffer>();
   const files = await readdir(dashboardDir, { recursive: true, withFileTypes: true }).catch(() => []);
   for (const f of files) if (f.isFile()) dashboard.set(relative(dashboardDir, join(f.parentPath, f.name)), await readFile(join(f.parentPath, f.name)));
-  createApp({ agents, llm, store, widgetJs, auth, adminToken, dashboard: dashboard.size ? dashboard : undefined, trustProxy: process.env.TRUST_PROXY === '1', sandboxAllowLocal: process.env.SANDBOX_ALLOW_LOCAL === '1' }).listen(port, () => {
-    console.log(`API on http://localhost:${port} · model ${llm.model} · agents: ${[...agents.keys()].join(', ') || 'none'} · store: ${databaseUrl ? 'postgres' : 'memory'} · dashboard: ${auth && dashboard.size ? `/dashboard${googleId ? ' (email + Google)' : ' (email)'}` : 'off (set BETTER_AUTH_SECRET)'}`);
+  createApp({ agents, llm, store, widgetJs, auth, adminToken, dashboard: auth && dashboard.size ? dashboard : undefined, trustProxy: process.env.TRUST_PROXY === '1', sandboxAllowLocal: process.env.SANDBOX_ALLOW_LOCAL === '1' }).listen(port, () => {
+    console.log(`API on http://localhost:${port} · model ${llm.model} · agents: ${[...agents.keys()].join(', ') || 'none'} · store: ${databaseUrl ? 'postgres' : 'memory'} · knowledge: ${llm.embeddingModel ?? 'off (set EMBEDDING_MODEL)'} · dashboard: ${auth && dashboard.size ? `/dashboard${googleId ? ' (email + Google)' : ' (email)'}` : 'off (set BETTER_AUTH_SECRET)'}`);
   });
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

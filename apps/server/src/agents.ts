@@ -60,8 +60,13 @@ export interface Appearance {
   /** popover: a chat window above the button; panel: full height along the side. */
   layout: 'popover' | 'panel';
   position: 'right' | 'left';
-  /** orb: an animated energy ball in the accent colour (still when the visitor asks for reduced motion). */
-  launcher: 'icon' | 'pill' | 'orb';
+  /**
+   * icon: chat bubble; typing: bubble with moving dots; bot: robot face that blinks; orb: energy ball in the accent colour;
+   * flame, storm, nebula: orbs with their own colours. All motion stops when the visitor asks for reduced motion.
+   */
+  launcher: 'icon' | 'pill' | 'typing' | 'bot' | 'orb' | 'flame' | 'storm' | 'nebula';
+  /** Extra movement of the whole button to draw the eye; none = only the design's own animation. */
+  launcher_motion: 'none' | 'float' | 'pulse' | 'wiggle';
   launcher_label: string;
   /** Shown once per visit next to the button; empty = none. */
   greeting: string;
@@ -78,7 +83,7 @@ export interface Appearance {
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  color: '#3346d3', layout: 'popover', position: 'right', launcher: 'icon', launcher_label: 'Ask us',
+  color: '#3346d3', layout: 'popover', position: 'right', launcher: 'icon', launcher_motion: 'none', launcher_label: 'Ask us',
   greeting: '', placeholder: 'Ask a question', footer: '', hidden_pages: [], title: '', subtitle: '', waiting: [],
 };
 
@@ -160,7 +165,7 @@ function parseAppearance(raw: Record<string, any>, fail: (msg: string) => never)
     if (typeof raw[key] !== 'string' || raw[key].trim().length > max || (required && !raw[key].trim())) fail(`appearance.${key} must be ${required ? '1' : '0'} to ${max} characters`);
     a[key] = raw[key].trim();
   };
-  const choice = <K extends 'layout' | 'position' | 'launcher'>(key: K, options: Appearance[K][]) => {
+  const choice = <K extends 'layout' | 'position' | 'launcher' | 'launcher_motion'>(key: K, options: Appearance[K][]) => {
     if (raw[key] === undefined) return;
     if (!options.includes(raw[key])) fail(`appearance.${key} must be one of ${options.join(', ')}`);
     a[key] = raw[key];
@@ -171,7 +176,8 @@ function parseAppearance(raw: Record<string, any>, fail: (msg: string) => never)
   }
   choice('layout', ['popover', 'panel']);
   choice('position', ['right', 'left']);
-  choice('launcher', ['icon', 'pill', 'orb']);
+  choice('launcher', ['icon', 'pill', 'typing', 'bot', 'orb', 'flame', 'storm', 'nebula']);
+  choice('launcher_motion', ['none', 'float', 'pulse', 'wiggle']);
   text('launcher_label', 30, true);
   text('greeting', 200);
   text('placeholder', 80, true);

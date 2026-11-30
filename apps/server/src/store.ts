@@ -3,6 +3,7 @@ import pg from 'pg';
 import { parseJourney, type JourneyVersion } from '@journey-agent/step-format';
 import { agentSettings, parseAgent, type Agent } from './agents.ts';
 import type { Turn } from './chat.ts';
+import { cosine, rrf, searchWords } from './knowledge.ts';
 
 export interface Session {
   agentId: string;
@@ -35,6 +36,29 @@ export interface Shot {
   box: { x: number; y: number; width: number; height: number } | null;
 }
 
+/** One item in an agent's knowledge base (knowledge.ts). */
+export interface KnowledgeSource {
+  id: string;
+  title: string;
+  kind: 'text' | 'file' | 'url';
+  url: string | null;
+  chars: number;
+  chunks: number;
+  /** The embedding model its vectors came from. */
+  model: string;
+  createdAt: number;
+}
+
+/** A chunk found for a question, with where it came from. */
+export interface Passage {
+  sourceId: string;
+  title: string;
+  url: string | null;
+  text: string;
+}
+
+const SEARCH_DEPTH = 20; // candidates from each half of the hybrid search before fusion
+
 export interface Store {
   /** False when the store is full. */
   createSession(token: string, session: Session): Promise<boolean>;
@@ -64,6 +88,13 @@ export interface Store {
   /** Replaces a journey's screenshots, by step key. */
   saveScreenshots(agentId: string, journeyId: string, shots: Record<string, Shot>): Promise<void>;
   getScreenshots(agentId: string, journeyId: string): Promise<Record<string, Shot>>;
+  addKnowledge(agentId: string, source: Omit<KnowledgeSource, 'id' | 'chunks' | 'createdAt'>, chunks: { text: string; embedding: number[] }[]): Promise<KnowledgeSource>;
+  /** Newest first. */
+  listKnowledge(agentId: string): Promise<KnowledgeSource[]>;
+  /** False when the agent has no such source. */
+  deleteKnowledge(agentId: string, sourceId: string): Promise<boolean>;
+  /** Hybrid search over the agent's chunks embedded with `model`: vector similarity and keywords, merged by rank. */
+  searchKnowledge(agentId: string, model: string, question: string, embedding: number[], limit: number): Promise<Passage[]>;
   close(): Promise<void>;
 }
 
@@ -77,6 +108,7 @@ export function memoryStore(now = Date.now): Store {
   const agents = new Map<string, Agent>();
   const shots = new Map<string, Record<string, Shot>>();
   const members = new Map<string, string>(); // user id → workspace id
+  const knowledge = new Map<string, { source: KnowledgeSource; chunks: { text: string; embedding: number[] }[] }[]>(); // agent id → newest first
   return {
     async createSession(token, session) {
       // Old chats go after KEEP_CHATS_MS, or as soon as they are over when memory is full.
@@ -150,6 +182,28 @@ export function memoryStore(now = Date.now): Store {
     },
     async getScreenshots(agentId, journeyId) {
       return shots.get(`${agentId}/${journeyId}`) ?? {};
+    },
+    async addKnowledge(agentId, s, chunks) {
+      const source = { ...s, id: crypto.randomUUID(), chunks: chunks.length, createdAt: now() };
+      knowledge.set(agentId, [{ source, chunks }, ...(knowledge.get(agentId) ?? [])]);
+      return { ...source };
+    },
+    async listKnowledge(agentId) {
+      return (knowledge.get(agentId) ?? []).map((k) => ({ ...k.source }));
+    },
+    async deleteKnowledge(agentId, sourceId) {
+      const all = knowledge.get(agentId) ?? [];
+      knowledge.set(agentId, all.filter((k) => k.source.id !== sourceId));
+      return all.some((k) => k.source.id === sourceId);
+    },
+    async searchKnowledge(agentId, model, question, embedding, limit) {
+      const chunks = (knowledge.get(agentId) ?? []).filter((k) => k.source.model === model)
+        .flatMap(({ source, chunks }) => chunks.map((c) => ({ c, passage: { sourceId: source.id, title: source.title, url: source.url, text: c.text } })));
+      const words = searchWords(question);
+      const dense = [...chunks].sort((a, b) => cosine(b.c.embedding, embedding) - cosine(a.c.embedding, embedding)).slice(0, SEARCH_DEPTH);
+      const hits = (x: (typeof chunks)[number]) => words.filter((w) => x.c.text.toLowerCase().includes(w)).length;
+      const sparse = chunks.filter((x) => hits(x) > 0).sort((a, b) => hits(b) - hits(a)).slice(0, SEARCH_DEPTH);
+      return rrf([dense, sparse]).slice(0, limit).map((x) => x.passage);
     },
     async close() {},
   };
@@ -270,6 +324,61 @@ export function postgresStore(connectionString: string): Store {
     async getScreenshots(agentId, journeyId) {
       const { rows } = await pool.query('SELECT shots FROM journey_screenshots WHERE agent_id = $1 AND journey_id = $2', [agentId, journeyId]);
       return rows[0]?.shots ?? {};
+    },
+    async addKnowledge(agentId, s, chunks) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const { rows } = await client.query(
+          'INSERT INTO knowledge_sources (agent_id, title, kind, url, chars, model) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, created_at',
+          [agentId, s.title, s.kind, s.url, s.chars, s.model],
+        );
+        // One statement for all chunks: unnest pairs the arrays row by row.
+        await client.query(
+          'INSERT INTO knowledge_chunks (source_id, agent_id, text, embedding) SELECT $1, $2, t, e::vector FROM unnest($3::text[], $4::text[]) AS x(t, e)',
+          [rows[0].id, agentId, chunks.map((c) => c.text), chunks.map((c) => JSON.stringify(c.embedding))],
+        );
+        await client.query('COMMIT');
+        return { ...s, id: rows[0].id, chunks: chunks.length, createdAt: rows[0].created_at.getTime() };
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+    async listKnowledge(agentId) {
+      const { rows } = await pool.query(
+        `SELECT s.id, s.title, s.kind, s.url, s.chars, s.model, s.created_at, (SELECT count(*) FROM knowledge_chunks c WHERE c.source_id = s.id) AS chunks
+         FROM knowledge_sources s WHERE s.agent_id = $1 ORDER BY s.created_at DESC`,
+        [agentId],
+      );
+      return rows.map((r) => ({ id: r.id, title: r.title, kind: r.kind, url: r.url, chars: r.chars, model: r.model, chunks: Number(r.chunks), createdAt: r.created_at.getTime() }));
+    },
+    async deleteKnowledge(agentId, sourceId) {
+      const { rowCount } = await pool.query('DELETE FROM knowledge_sources WHERE agent_id = $1 AND id::text = $2', [agentId, sourceId]);
+      return rowCount === 1;
+    },
+    async searchKnowledge(agentId, model, question, embedding, limit) {
+      // Words are letters and digits only, so joining them with | is a valid tsquery; stop words are dropped by Postgres.
+      const query = searchWords(question).join(' | ');
+      const { rows } = await pool.query(
+        `WITH mine AS (
+           SELECT c.id, c.embedding, c.tsv FROM knowledge_chunks c JOIN knowledge_sources s ON s.id = c.source_id WHERE c.agent_id = $1 AND s.model = $2
+         ), dense AS (
+           SELECT id, row_number() OVER (ORDER BY embedding <=> $3::vector) AS r FROM mine WHERE vector_dims(embedding) = vector_dims($3::vector)
+           ORDER BY embedding <=> $3::vector LIMIT $5
+         ), sparse AS (
+           SELECT id, row_number() OVER (ORDER BY ts_rank(tsv, q) DESC) AS r FROM mine, to_tsquery('english', $4) q WHERE tsv @@ q
+           ORDER BY ts_rank(tsv, q) DESC LIMIT $5
+         ), fused AS (
+           SELECT id, sum(1.0 / (60 + r)) AS score FROM (SELECT * FROM dense UNION ALL SELECT * FROM sparse) x GROUP BY id
+         )
+         SELECT s.id AS source_id, s.title, s.url, c.text FROM fused f JOIN knowledge_chunks c ON c.id = f.id JOIN knowledge_sources s ON s.id = c.source_id
+         ORDER BY f.score DESC, c.id LIMIT $6`,
+        [agentId, model, JSON.stringify(embedding), query, SEARCH_DEPTH, limit],
+      );
+      return rows.map((r) => ({ sourceId: r.source_id, title: r.title, url: r.url, text: r.text }));
     },
     close: () => pool.end(),
   };
