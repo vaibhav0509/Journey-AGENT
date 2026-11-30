@@ -5,8 +5,8 @@ import type { AddressInfo } from 'node:net';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_APPEARANCE, loadAgents } from './agents.ts';
-import { NO_REPLY_TEXT, OFFER_TEXT, pickCandidates, systemPrompt } from './chat.ts';
+import { DEFAULT_APPEARANCE, DEFAULT_CONVERSATION, loadAgents } from './agents.ts';
+import { NO_REPLY_TEXT, OFFER_TEXT, offerable, pickCandidates, systemPrompt } from './chat.ts';
 import { CAP_TEXT, createApp, ERROR_TEXT, TURN_LIMIT_TEXT } from './server.ts';
 import { replayKey, stepKey } from './sandbox.ts';
 
@@ -155,6 +155,18 @@ test('rate limit per session', async () => {
   assert.equal((await message(t, 'two')).status, 429);
 });
 
+test('walkthrough progress: needs the chat session and its origin, checks the event, shows in the admin Monitor list', async () => {
+  const t = await token();
+  const event = (body: unknown, auth = t, origin = ORIGIN) =>
+    fetch(`${base}/v1/chat/event`, { method: 'POST', headers: { origin, authorization: `Bearer ${auth}` }, body: JSON.stringify(body) });
+  assert.equal((await event({ journey_id: 'import-contacts', status: 'step', step: 2 })).status, 204);
+  assert.equal((await event({ journey_id: 'import-contacts', status: 'step', step: 2 }, 'nope')).status, 401);
+  assert.equal((await event({ journey_id: 'import-contacts', status: 'step', step: 2 }, t, 'https://evil.test')).status, 403);
+  for (const bad of [{ journey_id: 'nope', status: 'step', step: 1 }, { journey_id: 'import-contacts', status: 'hacked', step: 1 }, { journey_id: 'import-contacts', status: 'step', step: 99 }]) {
+    assert.equal((await event(bad)).status, 400, JSON.stringify(bad));
+  }
+});
+
 test('model failure: a friendly error event, logged', async () => {
   const t = await token();
   reply = (_b, res) => res.writeHead(400).end('bad');
@@ -164,11 +176,11 @@ test('model failure: a friendly error event, logged', async () => {
 
 test('config and journey endpoints, with the kill switch', async () => {
   const config = await fetch(`${base}/v1/agents/shop/config`, { headers: { origin: ORIGIN } });
-  assert.deepEqual(await config.json(), { enabled: true, name: 'shop', appearance: DEFAULT_APPEARANCE });
+  assert.deepEqual(await config.json(), { enabled: true, name: 'shop', appearance: DEFAULT_APPEARANCE, conversation: DEFAULT_CONVERSATION, default_mode: 'guide' });
   assert.equal(config.headers.get('access-control-allow-origin'), ORIGIN);
   const journey = await fetch(`${base}/v1/agents/shop/journeys/import-contacts`);
   assert.equal(((await journey.json()) as { steps: unknown[] }).steps.length, 4);
-  assert.deepEqual(await (await fetch(`${base}/v1/agents/off/config`)).json(), { enabled: false, name: 'off', appearance: DEFAULT_APPEARANCE });
+  assert.deepEqual(await (await fetch(`${base}/v1/agents/off/config`)).json(), { enabled: false, name: 'off', appearance: DEFAULT_APPEARANCE, conversation: DEFAULT_CONVERSATION, default_mode: 'guide' });
   assert.equal((await fetch(`${base}/v1/agents/off/journeys/import-contacts`)).status, 404);
   assert.equal((await fetch(`${base}/v1/agents/shop/journeys/nope`)).status, 404);
 });
@@ -220,12 +232,32 @@ test('admin API: off without a token, needs the token, saves agents and journeys
     assert.equal(((await (await fetch(`${url}/v1/agents/shop/config`)).json()) as { enabled: boolean }).enabled, false, 'kill switch applies at once');
     assert.equal(((await (await call('GET', '/agents/shop')).json()) as any).journeys.length, 1, 'saving settings keeps journeys');
 
-    const looks = { ...settings.appearance, color: '#0B996E', layout: 'panel', greeting: 'Need a hand?', hidden_pages: ['/billing/*'] };
+    const looks = { ...settings.appearance, color: '#0B996E', layout: 'panel', greeting: 'Need a hand?', hidden_pages: ['/billing/*'], subtitle: 'Replies in seconds', waiting: ['Thinking…'] };
     assert.equal((await call('PUT', '/agents/shop', { ...edited, appearance: looks })).status, 200);
     assert.deepEqual(((await (await fetch(`${url}/v1/agents/shop/config`)).json()) as any).appearance, { ...looks, color: '#0b996e' }, 'the widget gets the new look');
-    for (const bad of [{ color: 'red' }, { layout: 'centered' }, { hidden_pages: ['billing'] }, { placeholder: '' }]) {
+    for (const bad of [{ color: 'red' }, { layout: 'centered' }, { hidden_pages: ['billing'] }, { placeholder: '' }, { title: 'x'.repeat(41) }, { waiting: ['a', 'b', 'c', 'd', 'e', 'f'] }]) {
       assert.equal((await call('PUT', '/agents/shop', { ...edited, appearance: { ...looks, ...bad } })).status, 400, JSON.stringify(bad));
     }
+    const conversation = {
+      starters: ['Hi!'], suggestions: ['How do I import?'], pages: [{ path: '/import/*', starters: ['Importing?'], suggestions: [] }],
+      checklist: { title: 'Get started', items: [{ label: 'Import contacts', journey_id: 'import-contacts' }, { label: 'Gone', journey_id: 'deleted' }] },
+    };
+    const capabilities = { off_journeys: ['import-contacts'], this_page_only: true, default_mode: 'drive' };
+    assert.equal((await call('PUT', '/agents/shop', { ...edited, conversation, capabilities })).status, 200);
+    const config = (await (await fetch(`${url}/v1/agents/shop/config`)).json()) as any;
+    assert.deepEqual(config.conversation.checklist.items, [conversation.checklist.items[0]], 'items of deleted walkthroughs are left out');
+    assert.deepEqual(config.conversation.pages, conversation.pages);
+    assert.equal(config.default_mode, 'drive');
+    assert.equal(config.off_journeys, undefined, 'the widget gets only what it shows');
+    for (const bad of [
+      { conversation: { starters: ['a', 'b', 'c', 'd'] } }, { conversation: { suggestions: [''] } }, { conversation: { pages: [{ path: 'import' }] } },
+      { conversation: { checklist: { items: [{ label: 'x' }] } } }, { capabilities: { default_mode: 'auto' } }, { capabilities: { this_page_only: 'yes' } },
+    ]) {
+      assert.equal((await call('PUT', '/agents/shop', { ...edited, ...bad })).status, 400, JSON.stringify(bad));
+    }
+    const chats = (await (await call('GET', '/agents/shop/chats')).json()) as unknown[];
+    assert.deepEqual(chats, [], 'no visitor chats on this app yet');
+    assert.equal((await fetch(`${url}/admin/v1/agents/shop/chats`)).status, 401);
     const bad = await call('PUT', '/agents/shop', { ...edited, allowed_domains: [] });
     assert.equal(bad.status, 400);
     assert.match(((await bad.json()) as { error: string }).error, /allowed_domains/);
@@ -336,4 +368,20 @@ test('pickCandidates ranks by overlap with the question', async () => {
   const ranked = pickCandidates([other, ...demo.journeys.values()], 'How do I import my contacts?');
   assert.equal(ranked[0].journey_id, 'import-contacts');
   assert.ok(systemPrompt(demo, ranked).startsWith('# Who you are'));
+});
+
+test('offerable: switched-off walkthroughs are never offered; "this page only" keeps those starting on the page', async () => {
+  const agents = await loadAgents(join(new URL('../agents', import.meta.url).pathname));
+  const demo = agents.get('demo')!;
+  const base = demo.journeys.get('import-contacts')!;
+  const onPricing = { ...base, journey_id: 'pricing', steps: base.steps.map((s) => ({ ...s, url_pattern: '/pricing' })) };
+  const agent = { ...demo, journeys: new Map([[base.journey_id, base], ['pricing', onPricing]]) };
+  const ids = (path?: string) => offerable(agent, path).map((j) => j.journey_id);
+  assert.deepEqual(ids('/pricing'), ['import-contacts', 'pricing']);
+  agent.capabilities = { off_journeys: ['import-contacts'], this_page_only: false, default_mode: 'guide' };
+  assert.deepEqual(ids('/'), ['pricing']);
+  agent.capabilities = { off_journeys: [], this_page_only: true, default_mode: 'guide' };
+  assert.deepEqual(ids('/'), ['import-contacts'], 'the demo journey starts on any page ("*")');
+  assert.deepEqual(ids('/pricing'), ['import-contacts', 'pricing']);
+  assert.deepEqual(ids(), ['import-contacts', 'pricing'], 'no page (test chat): no page filter');
 });

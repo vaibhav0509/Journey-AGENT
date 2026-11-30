@@ -22,8 +22,35 @@ export interface Agent {
   allowedDomains: string[];
   limits: Limits;
   appearance: Appearance;
+  conversation: Conversation;
+  capabilities: Capabilities;
   journeys: Map<string, JourneyVersion>;
 }
+
+/** What the chat says and suggests before the visitor types (sent with /config). JSON (snake_case) shape. */
+export interface Conversation {
+  /** The assistant's first messages when the chat opens. */
+  starters: string[];
+  /** Questions shown as buttons; a click sends it. */
+  suggestions: string[];
+  /** Other starters and suggestions on some pages; the first matching path wins (same patterns as hidden_pages). */
+  pages: { path: string; starters: string[]; suggestions: string[] }[];
+  /** "Get started" list at the top of the chat; each item offers a walkthrough (the visitor still clicks to start it). */
+  checklist: { title: string; items: { label: string; journey_id: string }[] };
+}
+
+/** What the agent may offer. Asking before a walkthrough starts is not a setting: it is always on (plan 5.3 Consent). */
+export interface Capabilities {
+  /** Walkthroughs kept but never offered by the chat. */
+  off_journeys: string[];
+  /** Only offer walkthroughs whose first step is on the visitor's current page. */
+  this_page_only: boolean;
+  /** The main button on an offer: guide = "Show me", drive = "Do it for me". Both still need the visitor's click. */
+  default_mode: 'guide' | 'drive';
+}
+
+export const DEFAULT_CONVERSATION: Conversation = { starters: [], suggestions: [], pages: [], checklist: { title: '', items: [] } };
+export const DEFAULT_CAPABILITIES: Capabilities = { off_journeys: [], this_page_only: false, default_mode: 'guide' };
 
 /** How the widget looks; sent to it with the config, so a change needs no new snippet. JSON (snake_case) shape. */
 export interface Appearance {
@@ -40,11 +67,16 @@ export interface Appearance {
   footer: string;
   /** Paths where the chat button stays off: "/billing" that page, "/billing/*" everything under it. */
   hidden_pages: string[];
+  /** Chat header; empty title = the agent's name, empty subtitle = none. */
+  title: string;
+  subtitle: string;
+  /** Shown in turn with animated dots while a reply is on its way; empty = dots only. */
+  waiting: string[];
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
   color: '#3346d3', layout: 'popover', position: 'right', launcher: 'icon', launcher_label: 'Ask us',
-  greeting: '', placeholder: 'Ask a question', footer: '', hidden_pages: [],
+  greeting: '', placeholder: 'Ask a question', footer: '', hidden_pages: [], title: '', subtitle: '', waiting: [],
 };
 
 // Plan 5.2: these values are "to set"; the defaults only apply when agent.json leaves one out.
@@ -113,12 +145,14 @@ export function parseAgent(id: string, config: Record<string, any>): Agent {
     limits[key] = raw[json];
   }
   const appearance = parseAppearance(config.appearance ?? {}, fail);
-  return { id, name: config.name.trim(), enabled: config.enabled, systemMd, allowedDomains: domains, limits, appearance, journeys: new Map() };
+  const conversation = parseConversation(config.conversation ?? {}, fail);
+  const capabilities = parseCapabilities(config.capabilities ?? {}, fail);
+  return { id, name: config.name.trim(), enabled: config.enabled, systemMd, allowedDomains: domains, limits, appearance, conversation, capabilities, journeys: new Map() };
 }
 
 function parseAppearance(raw: Record<string, any>, fail: (msg: string) => never): Appearance {
   const a = { ...DEFAULT_APPEARANCE };
-  const text = (key: 'launcher_label' | 'greeting' | 'placeholder' | 'footer', max: number, required = false) => {
+  const text = (key: 'launcher_label' | 'greeting' | 'placeholder' | 'footer' | 'title' | 'subtitle', max: number, required = false) => {
     if (raw[key] === undefined) return;
     if (typeof raw[key] !== 'string' || raw[key].trim().length > max || (required && !raw[key].trim())) fail(`appearance.${key} must be ${required ? '1' : '0'} to ${max} characters`);
     a[key] = raw[key].trim();
@@ -139,14 +173,74 @@ function parseAppearance(raw: Record<string, any>, fail: (msg: string) => never)
   text('greeting', 200);
   text('placeholder', 80, true);
   text('footer', 120);
+  text('title', 40);
+  text('subtitle', 80);
+  if (raw.waiting !== undefined) a.waiting = texts(raw.waiting, 'appearance.waiting', 5, 60, fail);
   if (raw.hidden_pages !== undefined) {
     const pages = raw.hidden_pages;
-    if (!Array.isArray(pages) || pages.length > 50 || !pages.every((p) => typeof p === 'string' && /^\/[^\s]{0,199}$/.test(p))) {
-      fail('appearance.hidden_pages must be up to 50 paths starting with /');
-    }
+    if (!Array.isArray(pages) || pages.length > 50 || !pages.every(isPath)) fail('appearance.hidden_pages must be up to 50 paths starting with /');
     a.hidden_pages = pages;
   }
   return a;
+}
+
+const isPath = (p: unknown) => typeof p === 'string' && /^\/[^\s]{0,199}$/.test(p);
+
+/** A list of up to `max` trimmed texts of 1 to `chars` characters. */
+function texts(v: unknown, name: string, max: number, chars: number, fail: (msg: string) => never): string[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.length > max || !v.every((t) => typeof t === 'string' && t.trim() && t.trim().length <= chars)) {
+    fail(`${name} must be up to ${max} texts of 1 to ${chars} characters`);
+  }
+  return (v as string[]).map((t) => t.trim());
+}
+
+function parseConversation(raw: Record<string, any>, fail: (msg: string) => never): Conversation {
+  const starters = (v: unknown, p: string) => texts(v, `${p}.starters`, 3, 300, fail);
+  const suggestions = (v: unknown, p: string) => texts(v, `${p}.suggestions`, 6, 80, fail);
+  const pages = raw.pages ?? [];
+  if (!Array.isArray(pages) || pages.length > 20) fail('conversation.pages must be up to 20 entries');
+  const checklist = raw.checklist ?? {};
+  const items = checklist.items ?? [];
+  if (checklist.title !== undefined && (typeof checklist.title !== 'string' || checklist.title.trim().length > 80)) fail('conversation.checklist.title must be 0 to 80 characters');
+  if (!Array.isArray(items) || items.length > 8) fail('conversation.checklist.items must be up to 8 items');
+  return {
+    starters: starters(raw.starters, 'conversation'),
+    suggestions: suggestions(raw.suggestions, 'conversation'),
+    pages: pages.map((pg: any, i: number) => {
+      const p = `conversation.pages[${i}]`;
+      if (!isPath(pg?.path)) fail(`${p}.path must start with /`);
+      return { path: pg.path, starters: starters(pg.starters, p), suggestions: suggestions(pg.suggestions, p) };
+    }),
+    checklist: {
+      title: (checklist.title ?? '').trim(),
+      items: items.map((it: any, i: number) => {
+        const p = `conversation.checklist.items[${i}]`;
+        if (typeof it?.label !== 'string' || !it.label.trim() || it.label.trim().length > 80) fail(`${p}.label must be 1 to 80 characters`);
+        if (typeof it.journey_id !== 'string' || !it.journey_id) fail(`${p}.journey_id is required`);
+        return { label: it.label.trim(), journey_id: it.journey_id };
+      }),
+    },
+  };
+}
+
+function parseCapabilities(raw: Record<string, any>, fail: (msg: string) => never): Capabilities {
+  const c = { ...DEFAULT_CAPABILITIES };
+  if (raw.off_journeys !== undefined) {
+    if (!Array.isArray(raw.off_journeys) || raw.off_journeys.length > 500 || !raw.off_journeys.every((j) => typeof j === 'string' && j)) {
+      fail('capabilities.off_journeys must be a list of walkthrough ids');
+    }
+    c.off_journeys = raw.off_journeys;
+  }
+  if (raw.this_page_only !== undefined) {
+    if (typeof raw.this_page_only !== 'boolean') fail('capabilities.this_page_only must be true or false');
+    c.this_page_only = raw.this_page_only;
+  }
+  if (raw.default_mode !== undefined) {
+    if (!['guide', 'drive'].includes(raw.default_mode)) fail('capabilities.default_mode must be guide or drive');
+    c.default_mode = raw.default_mode;
+  }
+  return c;
 }
 
 /** The agent's settings in the agent.json shape (snake_case), for the store and the dashboard. */
@@ -162,6 +256,8 @@ export function agentSettings(agent: Agent) {
       requests_per_minute_per_session: l.requestsPerMinutePerSession, daily_token_cap: l.dailyTokenCap,
     },
     appearance: agent.appearance,
+    conversation: agent.conversation,
+    capabilities: agent.capabilities,
   };
 }
 

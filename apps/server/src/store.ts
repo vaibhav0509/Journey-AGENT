@@ -11,6 +11,24 @@ export interface Session {
   turns: Turn[];
 }
 
+/** How far a visitor got in one walkthrough, reported by the widget. */
+export interface Progress {
+  status: 'started' | 'step' | 'done' | 'stopped' | 'failed';
+  step: number;
+  total: number;
+  at: number;
+}
+
+/** A chat as the dashboard's Monitor sees it: no token, a public id instead. */
+export interface ChatSummary {
+  id: string;
+  origin: string;
+  createdAt: number;
+  expiresAt: number;
+  turns: Turn[];
+  progress: Record<string, Progress>;
+}
+
 /** A masked step screenshot (base64 JPEG of the sandbox viewport) and where the step's element was. */
 export interface Shot {
   image: string;
@@ -26,6 +44,10 @@ export interface Store {
   lockSession(token: string, expiresAt: number): Promise<boolean>;
   /** Clears busy, and saves the new turn when there is one. */
   unlockSession(token: string, turn?: Turn): Promise<void>;
+  /** Records walkthrough progress on the chat; the latest event per walkthrough wins. */
+  saveProgress(token: string, journeyId: string, progress: Progress): Promise<void>;
+  /** Newest first, for the Monitor tab. */
+  listChats(agentId: string, limit: number): Promise<ChatSummary[]>;
   tokensUsed(agentId: string, day: string): Promise<number>;
   addTokens(agentId: string, day: string, tokens: number): Promise<void>;
   /** Adds agents and journeys the store doesn't have yet; never overwrites (the dashboard owns them once stored). */
@@ -42,18 +64,29 @@ export interface Store {
 }
 
 const MAX_MEMORY_SESSIONS = 10_000;
+// shortcut: chats are kept 30 days for the Monitor tab, then deleted; make it a per-agent setting with the retention rule (plan 10)
+const KEEP_CHATS_MS = 30 * 24 * 3600_000;
 
 export function memoryStore(now = Date.now): Store {
-  const sessions = new Map<string, Session & { busy: boolean }>();
+  const sessions = new Map<string, Session & { busy: boolean; id: string; createdAt: number; progress: Record<string, Progress> }>();
   const daily = new Map<string, number>();
   const agents = new Map<string, Agent>();
   const shots = new Map<string, Record<string, Shot>>();
   return {
     async createSession(token, session) {
-      for (const [k, s] of sessions) if (s.expiresAt <= now() && !s.busy) sessions.delete(k);
+      // Old chats go after KEEP_CHATS_MS, or as soon as they are over when memory is full.
+      for (const [k, s] of sessions) if (s.expiresAt <= now() - (sessions.size >= MAX_MEMORY_SESSIONS ? 0 : KEEP_CHATS_MS) && !s.busy) sessions.delete(k);
       if (sessions.size >= MAX_MEMORY_SESSIONS) return false;
-      sessions.set(token, { ...session, busy: false });
+      sessions.set(token, { ...session, busy: false, id: crypto.randomUUID(), createdAt: now(), progress: {} });
       return true;
+    },
+    async saveProgress(token, journeyId, progress) {
+      const s = sessions.get(token);
+      if (s) s.progress[journeyId] = progress;
+    },
+    async listChats(agentId, limit) {
+      return [...sessions.values()].filter((s) => s.agentId === agentId).sort((a, b) => b.createdAt - a.createdAt).slice(0, limit)
+        .map((s) => ({ id: s.id, origin: s.origin, createdAt: s.createdAt, expiresAt: s.expiresAt, turns: [...s.turns], progress: { ...s.progress } }));
     },
     async getSession(token, t) {
       const s = sessions.get(token);
@@ -118,7 +151,7 @@ export function postgresStore(connectionString: string): Store {
   return {
     async createSession(token, s) {
       // shortcut: expired rows are cleared on each new chat; move to a scheduled job if traffic grows
-      await pool.query('DELETE FROM chat_sessions WHERE expires_at < now() - interval \'1 day\'');
+      await pool.query('DELETE FROM chat_sessions WHERE expires_at < $1', [new Date(Date.now() - KEEP_CHATS_MS)]);
       await pool.query('INSERT INTO chat_sessions (token, agent_id, origin, expires_at, turns) VALUES ($1, $2, $3, $4, $5)', [
         token, s.agentId, s.origin, new Date(s.expiresAt), JSON.stringify(s.turns),
       ]);
@@ -141,6 +174,16 @@ export function postgresStore(connectionString: string): Store {
         turn ? 'UPDATE chat_sessions SET locked_at = NULL, turns = turns || jsonb_build_array($2::jsonb) WHERE token = $1' : 'UPDATE chat_sessions SET locked_at = NULL WHERE token = $1',
         turn ? [token, JSON.stringify(turn)] : [token],
       );
+    },
+    async saveProgress(token, journeyId, progress) {
+      await pool.query('UPDATE chat_sessions SET progress = progress || jsonb_build_object($2::text, $3::jsonb) WHERE token = $1', [token, journeyId, JSON.stringify(progress)]);
+    },
+    async listChats(agentId, limit) {
+      const { rows } = await pool.query(
+        'SELECT id, origin, created_at, expires_at, turns, progress FROM chat_sessions WHERE agent_id = $1 ORDER BY created_at DESC LIMIT $2',
+        [agentId, limit],
+      );
+      return rows.map((r) => ({ id: r.id, origin: r.origin, createdAt: r.created_at.getTime(), expiresAt: r.expires_at.getTime(), turns: r.turns, progress: r.progress }));
     },
     async tokensUsed(agentId, day) {
       const { rows } = await pool.query('SELECT tokens FROM daily_tokens WHERE agent_id = $1 AND day = $2', [agentId, day]);

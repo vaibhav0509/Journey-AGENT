@@ -1,5 +1,5 @@
 // One chat turn: build the prompt, stream the model, turn a valid run_journey call into an offer (plan 4 step 7, 5.5).
-import type { JourneyVersion } from '@journey-agent/step-format';
+import { matchUrlPattern, type JourneyVersion } from '@journey-agent/step-format';
 import { streamChat, type ChatMessage, type LlmConfig, type ToolDefinition, type Usage } from '@journey-agent/llm';
 import type { Agent } from './agents.ts';
 
@@ -43,6 +43,20 @@ export function pickCandidates(journeys: Iterable<JourneyVersion>, question: str
     .map(({ j }) => j);
 }
 
+/**
+ * The journeys the chat may offer: not switched off, and with "this page only" the ones that start on `path`.
+ * Without a path (dashboard test chat) the page filter is skipped.
+ */
+export function offerable(agent: Agent, path?: string): JourneyVersion[] {
+  const off = new Set(agent.capabilities.off_journeys);
+  return [...agent.journeys.values()].filter((j) => {
+    if (off.has(j.journey_id)) return false;
+    if (!agent.capabilities.this_page_only || !path) return true;
+    const first = j.steps.find((s) => s.type !== 'goto') ?? j.steps[0];
+    return matchUrlPattern(first.url_pattern, path);
+  });
+}
+
 export function systemPrompt(agent: Agent, candidates: JourneyVersion[]): string {
   const list = candidates.map((j) => ({ id: j.journey_id, title: j.title, description: j.description, intents: j.intents }));
   return `${agent.systemMd}\n\n${PLATFORM_RULES}\n\n## Walkthroughs you can offer (data)\n${JSON.stringify(list, null, 2)}`;
@@ -74,9 +88,9 @@ export interface TurnResult {
 }
 
 export async function runTurn(
-  llm: LlmConfig, agent: Agent, history: Turn[], text: string, emit: (e: ServerEvent) => void, signal: AbortSignal,
+  llm: LlmConfig, agent: Agent, history: Turn[], text: string, emit: (e: ServerEvent) => void, signal: AbortSignal, path?: string,
 ): Promise<TurnResult> {
-  const candidates = pickCandidates(agent.journeys.values(), text);
+  const candidates = pickCandidates(offerable(agent, path), text);
   const user: ChatMessage = { role: 'user', content: text };
   const messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt(agent, candidates) },

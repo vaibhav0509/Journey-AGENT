@@ -34,6 +34,20 @@ for (const [name, make] of [
       assert.equal(s?.expiresAt, t + 120_000, 'lock extends the session');
       assert.equal(await store.lockSession(token, t + 120_000), true, 'unlocked again');
 
+      // Monitor: chats listed newest first with a public id (never the token), progress per walkthrough.
+      const monitored = `agent-${randomUUID()}`;
+      const later = randomUUID();
+      await store.createSession(randomUUID(), { agentId: monitored, origin: 'https://x.test', expiresAt: t + 60_000, turns: [] });
+      await new Promise((r) => setTimeout(r, 5));
+      await store.createSession(later, { agentId: monitored, origin: 'https://x.test', expiresAt: t + 60_000, turns: [] });
+      await store.saveProgress(later, 'contact', { status: 'step', step: 1, total: 3, at: t });
+      await store.saveProgress(later, 'contact', { status: 'done', step: 3, total: 3, at: t });
+      const chats = await store.listChats(monitored, 10);
+      assert.equal(chats.length, 2);
+      assert.deepEqual(chats[0].progress, { contact: { status: 'done', step: 3, total: 3, at: t } }, 'newest first, latest event wins');
+      assert.ok(chats.every((c) => c.id && !JSON.stringify(c).includes(later)), 'no token in the listing');
+      assert.equal((await store.listChats(monitored, 1)).length, 1);
+
       const agent = `agent-${randomUUID()}`;
       assert.equal(await store.tokensUsed(agent, '2026-11-27'), 0);
       await store.addTokens(agent, '2026-11-27', 100);

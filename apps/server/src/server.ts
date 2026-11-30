@@ -6,10 +6,13 @@ import { JourneyError, parseJourney, type JourneyVersion } from '@journey-agent/
 import { AgentError, agentSettings, originAllowed, parseAgent, type Agent } from './agents.ts';
 import { runTurn, type ServerEvent, type Turn } from './chat.ts';
 import { parseInput, replayKey, Sandbox, stepKey, VIEWPORT, type SandboxOptions } from './sandbox.ts';
-import { memoryStore, type Store } from './store.ts';
+import { memoryStore, type Progress, type Store } from './store.ts';
 
 const SESSION_IDLE_MS = 30 * 60_000;
 const MAX_BODY_BYTES = 16 * 1024;
+const EVENTS_PER_MINUTE = 60; // a step every second is already faster than any visitor
+const PROGRESS = ['started', 'step', 'done', 'stopped', 'failed'];
+const MONITOR_CHATS = 100; // shortcut: the newest 100 chats, no paging or filters yet
 const MAX_ADMIN_BODY_BYTES = 256 * 1024; // system.md is up to 20,000 characters; journeys can be long
 const ADMIN_REQUESTS_PER_MINUTE = 120;
 const SANDBOX_INPUTS_PER_MINUTE = 3000; // mouse moves arrive about 20 a second
@@ -130,9 +133,16 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     if (req.method === 'GET' && agentPath) {
       const agent = agents.get(decodeURIComponent(agentPath[1]));
       if (!agent) throw new HttpError(404, 'Unknown agent');
-      if (!allow(`ip:${ip}`, agent.limits.requestsPerMinutePerIp * 4)) throw new HttpError(429, 'Too many requests');
+      // Own counter: page loads must not use up the visitor's chat messages.
+      if (!allow(`ip:${ip}:read`, agent.limits.requestsPerMinutePerIp * 4)) throw new HttpError(429, 'Too many requests');
       cors(res, agent, origin);
-      if (agentPath[2] === 'config') return json(res, 200, { enabled: agent.enabled, name: agent.name, appearance: agent.appearance }, 'max-age=30');
+      if (agentPath[2] === 'config') {
+        const { capabilities } = agent;
+        // Checklist items whose walkthrough was deleted would only show an error, so they are left out.
+        const items = agent.conversation.checklist.items.filter((i) => agent.journeys.has(i.journey_id));
+        const conversation = { ...agent.conversation, checklist: { ...agent.conversation.checklist, items } };
+        return json(res, 200, { enabled: agent.enabled, name: agent.name, appearance: agent.appearance, conversation, default_mode: capabilities.default_mode }, 'max-age=30');
+      }
       const journey = agent.enabled ? agent.journeys.get(decodeURIComponent(agentPath[3])) : undefined;
       if (!journey) throw new HttpError(404, 'Unknown journey');
       return json(res, 200, journey, 'max-age=60');
@@ -167,6 +177,8 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       }
       const body = await readJson(req);
       const text = typeof body.text === 'string' ? body.text.trim() : '';
+      // The visitor's page, for "only this page's walkthroughs"; anything else is ignored.
+      const path = typeof body.path === 'string' && /^\/\S{0,1999}$/.test(body.path) ? body.path : undefined;
       if (!text || text.length > agent.limits.maxMessageChars) {
         throw new HttpError(400, `Message must be 1 to ${agent.limits.maxMessageChars} characters`);
       }
@@ -193,7 +205,7 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
         res.on('close', () => abort.abort()); // visitor left: stop paying for the reply
         const started = now();
         try {
-          const result = await runTurn(llm, agent, session.turns, text, send, abort.signal);
+          const result = await runTurn(llm, agent, session.turns, text, send, abort.signal, path);
           turn = result.turn;
           await store.addTokens(agent.id, today(), (result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0));
           log({ event: 'message', agent: agent.id, model: result.model, tokens_in: result.usage?.inputTokens, tokens_out: result.usage?.outputTokens, ms: now() - started });
@@ -208,6 +220,26 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       } finally {
         await store.unlockSession(token, turn);
       }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/v1/chat/event') {
+      // Walkthrough progress for the Monitor tab: same session, origin and limits as messages.
+      const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+      const session = token ? await store.getSession(token, now()) : undefined;
+      if (!token || !session) throw new HttpError(401, 'Chat session expired; start a new one');
+      const agent = agents.get(session.agentId)!;
+      if (origin !== session.origin) throw new HttpError(403, 'Wrong origin for this session');
+      cors(res, agent, origin);
+      if (!allow(`ip:${ip}:event`, agent.limits.requestsPerMinutePerIp * 4) || !allow(`event:${token}`, EVENTS_PER_MINUTE)) throw new HttpError(429, 'Too many requests');
+      const body = await readJson(req, 1024);
+      const journey = typeof body.journey_id === 'string' ? agent.journeys.get(body.journey_id) : undefined;
+      const total = journey?.steps.length ?? 0;
+      if (!journey || !PROGRESS.includes(body.status as never) || !Number.isInteger(body.step) || (body.step as number) < 0 || (body.step as number) > total) {
+        throw new HttpError(400, 'Bad event');
+      }
+      await store.saveProgress(token, journey.journey_id, { status: body.status as Progress['status'], step: body.step as number, total, at: now() });
+      res.writeHead(204).end();
       return;
     }
 
@@ -344,6 +376,12 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       const agent = agents.get(decodeURIComponent(chat[1]));
       if (!agent) throw new HttpError(404, 'Unknown agent');
       return testChat(req, res, agent);
+    }
+    const chats = /^\/agents\/([^/]+)\/chats$/.exec(path);
+    if (chats && req.method === 'GET') {
+      const agent = agents.get(decodeURIComponent(chats[1]));
+      if (!agent) throw new HttpError(404, 'Unknown agent');
+      return json(res, 200, await store.listChats(agent.id, MONITOR_CHATS));
     }
     if (req.method === 'GET' && path === '/agents') {
       return json(res, 200, [...agents.values()].map((a) => ({ id: a.id, name: a.name, enabled: a.enabled, allowed_domains: a.allowedDomains, journeys: a.journeys.size })));

@@ -1,6 +1,6 @@
 import { parseJourney } from '@journey-agent/step-format';
-import { Chat, hiddenOn, type Look } from './chat.ts';
-import { loadProgress, play, stop } from './player.ts';
+import { Chat, hiddenOn, markDone, track, type Conversation, type Look } from './chat.ts';
+import { loadProgress, onProgress, play, stop } from './player.ts';
 import { Ui } from './ui.ts';
 
 export interface JourneyAgentApi {
@@ -76,12 +76,17 @@ async function fetchJourney(id: string) {
   return parseJourney(await res.json());
 }
 
-/** Starts playback; only called after the visitor accepted an offer. */
-async function begin(id: string) {
+/** Starts playback; only called after the visitor clicked "Show me" or "Do it for me" (plan 5.3 Consent, Drive mode). */
+async function begin(id: string, mode: 'guide' | 'drive' = 'guide') {
   const journey = await fetchJourney(id);
   if (innerWidth < MOBILE_MAX_PX) return getUi().list(journey);
-  return play(getUi(), journey, 0, 'guide');
+  return play(getUi(), journey, 0, mode);
 }
+
+const describe = async (id: string) => {
+  const j = await fetchJourney(id);
+  return { title: j.title, steps: j.steps.length };
+};
 
 async function startJourney(id: string) {
   if (!enabled) return;
@@ -95,12 +100,14 @@ window.JourneyAgent = { startJourney: guard(startJourney), dismiss: guard(stop) 
 // Design tab preview (apps/dashboard preview.html): draws the chat with the settings the dashboard posts; no network.
 const preview = guard(() => {
   addEventListener('message', (e) => {
-    const data = e.data as { type?: string; name?: string; appearance?: Appearance } | null;
+    const data = e.data as { type?: string; name?: string; appearance?: Appearance; conversation?: Conversation; default_mode?: 'guide' | 'drive' } | null;
     if (e.source !== parent || data?.type !== 'ja-preview' || !data.appearance) return;
     ui?.host.remove();
     ui = null;
     position = data.appearance.position === 'left' ? 'left' : 'right';
-    mount(data.name ?? 'Assistant', data.appearance, { api: '', agent: '', onAccept: () => {} }).demo(data.name ?? 'Assistant');
+    const sample = async () => ({ title: 'Sample walkthrough', steps: 3 });
+    mount(data.name ?? 'Assistant', data.appearance, { api: '', agent: '', onAccept: () => {}, conversation: data.conversation, defaultMode: data.default_mode, describe: sample })
+      .demo(data.name ?? 'Assistant');
   });
   parent.postMessage({ type: 'ja-preview-ready' }, '*'); // carries no data
 });
@@ -110,16 +117,21 @@ const init = guard(async () => {
   if (!api || !agent) throw new Error('the script tag needs data-api and data-agent');
   const res = await fetch(`${api}/v1/agents/${encodeURIComponent(agent)}/config`);
   if (!res.ok) throw new Error(`agent config: HTTP ${res.status}`);
-  const config = (await res.json()) as { enabled: boolean; name: string; appearance?: Appearance };
+  const config = (await res.json()) as { enabled: boolean; name: string; appearance?: Appearance; conversation?: Conversation; default_mode?: 'guide' | 'drive' };
   // Kill switch (plan 5.3): a disabled agent renders nothing, and a walkthrough in progress is dropped.
   if (!config.enabled) return stop();
   enabled = true;
   const look = config.appearance;
+  const options = { api, agent, onAccept: guard(begin), conversation: config.conversation, defaultMode: config.default_mode, describe };
   // Hidden pages: no chat button there, but a walkthrough already under way carries on.
   if (!look || !hiddenOn(look.hidden_pages, location.pathname)) {
-    if (look) mount(config.name, look, { api, agent, onAccept: guard(begin) });
-    else new Chat(getUi(), { api, agent, title: config.name, onAccept: guard(begin) });
+    if (look) mount(config.name, look, options);
+    else new Chat(getUi(), { ...options, title: config.name });
   }
+  onProgress((id, status, step) => {
+    if (status === 'done') markDone(agent, id);
+    track(api, agent, id, status, step);
+  });
   const progress = loadProgress();
   if (progress) await play(getUi(), progress.journey, progress.index, progress.mode);
 });

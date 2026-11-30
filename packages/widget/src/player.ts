@@ -15,6 +15,13 @@ interface Progress {
 }
 
 let current: { run: AbortController; ui: Ui } | null = null;
+export type ProgressStatus = 'started' | 'step' | 'done' | 'stopped' | 'failed';
+let report: ((journeyId: string, status: ProgressStatus, step: number) => void) | null = null;
+
+/** Called as a walkthrough moves: the chat's checklist and the Monitor tab use it. `step` is the step reached (1-based). */
+export function onProgress(fn: typeof report) {
+  report = fn;
+}
 
 // The whole journey is stored with the progress, so a resumed walkthrough always finishes on the version it started (plan 5.7).
 function save(p: Progress) {
@@ -68,9 +75,12 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
   current = { run, ui };
   let mode = startMode;
   let index = start;
+  const tell = (status: ProgressStatus) => report?.(journey.journey_id, status, index + (status === 'step' ? 1 : 0));
+  if (start === 0) tell('started');
   while (index < journey.steps.length) {
     const step = journey.steps[index];
     save({ journey, index, mode });
+    tell('step');
     const advance = () => save({ journey, index: index + 1, mode });
 
     let el: Element | null = null;
@@ -82,6 +92,7 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
           index++;
           continue;
         }
+        tell('failed');
         return end(ui, "I can't find the next step on this page. It may have changed, so I stopped the walkthrough.");
       }
       el = found.el;
@@ -89,10 +100,11 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
 
     const outcome = await doStep(ui, step, el, index + 1, journey.steps.length, mode, run.signal, advance);
     if (run.signal.aborted) return; // another walkthrough replaced this one
-    if (outcome === 'stop') return stop();
+    if (outcome === 'stop') return (tell('stopped'), stop());
     if (outcome === 'next') index++;
     else mode = outcome; // switched between guide and drive: redo this step in the new mode
   }
+  tell('done');
   end(ui, `Done: ${journey.title}.`);
 }
 

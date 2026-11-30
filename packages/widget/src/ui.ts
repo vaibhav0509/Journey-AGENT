@@ -39,6 +39,18 @@ const CSS = `
 :host([data-layout=panel]) .launcher[aria-expanded=true]{display:none}
 .greet{position:fixed;right:16px;bottom:76px;max-width:260px;background:#fff;color:#161a22;border:1px solid #d9dde5;border-radius:12px;padding:10px 32px 10px 12px;box-shadow:0 6px 18px rgba(0,0,0,.16);z-index:2147483645;cursor:pointer}
 .greet button{position:absolute;top:4px;right:4px;border:0;padding:2px 7px;background:none}
+.chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+.chip{border-color:var(--a,#3346d3);color:var(--a,#3346d3);border-radius:16px;padding:4px 11px;text-align:left}
+.checklist{border:1px solid #d9dde5;border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:4px}
+.checklist ol{padding:0;list-style:none}
+.checklist .item{width:100%;text-align:left;border:0;padding:6px 4px;border-radius:6px}
+.checklist .item:hover{background:#eef0f4}
+.checklist .item.done{color:#5b6372}
+.panel header .sub{font-weight:400;font-size:12px;color:#5b6372}
+.dots{display:inline-flex;gap:3px;margin-right:6px;vertical-align:middle}
+.dots i{width:6px;height:6px;border-radius:50%;background:#8a91a0;animation:jab 1s infinite ease-in-out}
+.dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}
+@keyframes jab{0%,80%,100%{opacity:.3}40%{opacity:1}}
 .foot{font-size:11px;color:#5b6372;text-align:center;padding:0 8px 8px}
 .title{font-weight:600}
 .meta{font-size:12px;color:#5b6372}
@@ -50,7 +62,7 @@ button{cursor:pointer;border:1px solid #d9dde5;background:#fff;color:#161a22;bor
 button.primary{background:var(--a,#3346d3);border-color:var(--a,#3346d3);color:#fff}
 button:focus-visible{outline:2px solid var(--a,#3346d3);outline-offset:2px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.cursor{transition:none}}
+@media (prefers-reduced-motion:reduce){.cursor{transition:none}.dots i{animation:none;opacity:.7}}
 `;
 
 /** Builds an element; strings become text nodes, so nothing is ever parsed as HTML. */
