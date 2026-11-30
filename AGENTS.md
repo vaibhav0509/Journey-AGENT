@@ -33,7 +33,9 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 
 - `apps/dashboard` is React + Vite with no component library yet (plan decision #1). It talks only to `/admin/v1` in `apps/server/src/server.ts`; shapes in `apps/dashboard/src/api.ts` mirror `agentSettings()` and the step format.
 - Every admin write is validated on the server with the same `parseAgent()` / `parseJourney()` as files. Never trust the dashboard to validate.
-- Widget looks (`appearance` in `agents.ts`) are validated by `parseAgent()` and sent with `/config`; the widget renders every text with `textContent`.
+- Widget looks (`appearance`), `conversation` and `capabilities` in `agents.ts` are validated by `parseAgent()`; `/config` sends only what the widget shows (never `off_journeys`). The widget renders every text with `textContent`.
+- Suggestions, checklist items and `default_mode` only change what is offered or which button leads. Never add a setting that starts a walkthrough without the visitor's click ("Ask before starting" is not configurable).
+- Monitor never sees session tokens: chats are listed by their public `id`. Walkthrough progress comes only through `/v1/chat/event` with the chat's token and origin.
 - `/admin/v1` is off unless `ADMIN_TOKEN` is set, and every request needs it. This is a stopgap for login (decision #9), not a replacement.
 - Saving a walkthrough always raises its version (resume safety). Keep the kill switch's in-page confirm; no browser dialogs.
 - e2e tests for the dashboard change only the `vaibhav` agent; the widget tests use `demo` in parallel.
