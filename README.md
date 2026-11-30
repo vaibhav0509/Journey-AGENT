@@ -43,7 +43,6 @@ sequenceDiagram
 ```
 
 - 📌 Plan (source of truth for scope): Notion, "Journey Agent: in-product walkthrough agent (plan)", page `424449002dcb80e39c9decb4e7e23b53`
-- 🎨 Frontend plan with wireframes: https://claude.ai/artifact/LGig6rHHvAtrAY8zmUbfQJ
 - 📈 Status: see [PROGRESS.md](PROGRESS.md)
 
 ---
