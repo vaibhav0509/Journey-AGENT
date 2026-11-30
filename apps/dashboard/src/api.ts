@@ -14,7 +14,7 @@ export interface Appearance {
   color: string;
   layout: 'popover' | 'panel';
   position: 'right' | 'left';
-  launcher: 'icon' | 'pill';
+  launcher: 'icon' | 'pill' | 'orb';
   launcher_label: string;
   greeting: string;
   placeholder: string;

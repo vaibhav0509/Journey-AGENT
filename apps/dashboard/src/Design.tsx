@@ -60,6 +60,7 @@ export function Design({ draft, onChange }: { draft: AgentSettings; onChange: (a
             <div className="segmented" role="group" aria-labelledby="launcher-label">
               <button type="button" aria-pressed={a.launcher === 'icon'} onClick={() => set('launcher', 'icon')}>Round icon</button>
               <button type="button" aria-pressed={a.launcher === 'pill'} onClick={() => set('launcher', 'pill')}>Button with text</button>
+              <button type="button" aria-pressed={a.launcher === 'orb'} onClick={() => set('launcher', 'orb')}>Energy orb</button>
             </div>
           </div>
           {a.launcher === 'pill' && (
