@@ -5,18 +5,29 @@ import { randomBytes } from 'node:crypto';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { Recording } from '@journey-agent/recorder/record';
 import { passed, prepareReplay, replayJourney, type StepResult } from '@journey-agent/recorder/replay';
+import { createHash } from 'node:crypto';
 import type { JourneyVersion, Step } from '@journey-agent/step-format';
 import { hostBlocked } from './netguard.ts';
+import type { Shot } from './store.ts';
 
 export const VIEWPORT = { width: 1280, height: 800 };
 const IDLE_MS = 10 * 60_000;
 const MAX_LIFETIME_MS = 30 * 60_000;
+// Every form field is blurred in step screenshots: they may hold account data.
+const MASK = 'input:not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]), textarea, select, [contenteditable]:not([contenteditable=false])';
+
+/** What a step points at; screenshots are filed under it, so text-only edits keep them. */
+export const stepKey = (s: Step) => createHash('sha256').update(JSON.stringify([s.type, s.selector, s.url ?? ''])).digest('base64url').slice(0, 22);
+/** Everything replay depends on. A save that changes it needs a passing replay of exactly these steps first (plan 5.4 step 4). */
+export const replayKey = (j: JourneyVersion) =>
+  JSON.stringify([j.start_url ?? '', j.steps.map((s) => [s.type, s.selector, s.fallback_selectors, s.url ?? '', s.key ?? '', s.value_source])]);
 
 export type SandboxEvent =
   | { type: 'frame'; data: string }
   | { type: 'url'; url: string }
   | { type: 'steps'; steps: Step[]; paused: boolean; not_unique: string[] }
   | { type: 'state'; state: Sandbox['state']; reason?: string };
+
 
 export type SandboxInput =
   | { type: 'move' | 'click'; x: number; y: number }
@@ -29,10 +40,9 @@ export interface SandboxOptions {
   agentId: string;
   allowedDomains: string[];
   journeyId: string;
-  title: string;
-  intents: string[];
   startUrl: string;
-  previousVersion?: number;
+  /** The built widget and the API it should call: added to every page, like the snippet, so authors see it before it's live. */
+  widget?: { js: string; api: string };
   /** Tests and local dev only: lets the browser reach localhost (the demo site). Never in production. */
   allowLocal?: boolean;
 }
@@ -40,9 +50,10 @@ export interface SandboxOptions {
 export class Sandbox {
   readonly id = randomBytes(24).toString('base64url');
   readonly options: SandboxOptions;
-  state: 'starting' | 'recording' | 'replaying' | 'review' | 'closed' = 'starting';
-  draft?: JourneyVersion;
-  replay?: { results: StepResult[]; passed: boolean };
+  /** "recording" means the browser is live; whether clicks become steps is `recording.paused` (Browse vs Record). */
+  state: 'starting' | 'recording' | 'replaying' | 'closed' = 'starting';
+  /** The last replay that passed: its replayKey and the screenshots it took, by step key. */
+  passed?: { key: string; shots: Record<string, Shot> };
   private browser?: Browser;
   private context?: BrowserContext;
   private page?: Page;
@@ -57,25 +68,23 @@ export class Sandbox {
 
   constructor(options: SandboxOptions) {
     this.options = options;
-    this.recording = new Recording({ journeyId: options.journeyId, title: options.title, intents: options.intents, startUrl: options.startUrl, previousVersion: options.previousVersion,
-      // The page's own Finish button: same as Finish in the dashboard. An empty recording just keeps recording.
-      onFinish: () => {
-        if (this.state === 'recording') {
-          try {
-            this.finish();
-          } catch {}
-        }
-      },
+    // Starts in Browse mode: the author clicks around first and presses Record when ready.
+    this.recording = new Recording({ journeyId: options.journeyId, title: options.journeyId, startUrl: options.startUrl,
+      onFinish: () => this.setMode(false), // the in-page Finish button: back to Browse
     });
+    this.recording.paused = true;
   }
 
   async start() {
     // Containers often have a tiny /dev/shm, which crashes Chromium; use /tmp instead.
-    this.browser = await chromium.launch({ args: ['--disable-dev-shm-usage'] });
+    // allowLocal (dev): Chrome otherwise stops a public site's widget from calling the API on localhost.
+    const local = this.options.allowLocal ? ['--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests'] : [];
+    this.browser = await chromium.launch({ args: ['--disable-dev-shm-usage', ...local] });
     this.context = await this.browser.newContext({ viewport: VIEWPORT, acceptDownloads: false, serviceWorkers: 'block' });
     await this.guardNetwork(this.context);
     await this.recording.attach(this.context);
     await prepareReplay(this.context);
+    if (this.options.widget) await this.context.addInitScript({ content: widgetScript(this.options.widget, this.options.agentId) });
     const page = (this.page = await this.context.newPage());
     this.context.on('page', (p) => void (p !== page && p.close())); // pop-ups: one tab only (registered after the main tab exists)
     page.on('dialog', (d) => void d.dismiss().catch(() => {})); // alert() would freeze the stream
@@ -133,36 +142,44 @@ export class Sandbox {
     }
   }
 
-  /** Stops recording and builds the draft (validated by parseJourney inside Recording.draft). */
-  finish(): JourneyVersion {
-    this.draft = this.recording.draft(); // throws for an empty recording, before anything changes
-    this.recording.paused = true;
-    this.replay = undefined;
+  /** Record (clicks become steps) or Browse (they don't). */
+  setMode(record: boolean) {
+    this.recording.paused = !record;
+    void this.page?.evaluate('window.__jaSync?.()').catch(() => {}); // the in-page bar keeps its own copy of the state
     this.emitSteps();
-    this.setState('review');
-    return this.draft;
   }
 
-  /** Plays the draft in the same browser, so the author watches it. Destructive steps are only found, never clicked. */
-  async runReplay() {
-    if (!this.draft || !this.page) throw new Error('Finish the recording first');
+  /**
+   * Plays the author's draft in the same browser, so they watch it, and takes a masked screenshot of each step's element.
+   * Destructive steps are only found, never clicked. The caller has validated the journey.
+   */
+  async runReplay(journey: JourneyVersion) {
+    if (!this.page || this.state !== 'recording') throw new Error('The browser is busy');
     this.touch();
+    const wasPaused = this.recording.paused;
+    this.recording.paused = true; // replay clicks are not new steps
+    this.recording.hideWidget = true; // the chat button must not cover steps or show in screenshots
+    void this.page.evaluate('window.__jaSync?.()').catch(() => {});
     this.setState('replaying');
+    const shots: Record<string, Shot> = {};
     try {
-      const results = await replayJourney(this.page, this.draft, this.options.startUrl);
-      this.replay = { results, passed: passed(this.draft, results) };
-      return this.replay;
+      const page = this.page;
+      const results = await replayJourney(page, journey, this.options.startUrl, async (step, el) => {
+        await el.scrollIntoViewIfNeeded();
+        const box = await el.boundingBox();
+        const image = await page.screenshot({ type: 'jpeg', quality: 55, mask: [page.locator(MASK)], maskColor: '#8a93a6', animations: 'disabled', style: 'journey-recorder-root,journey-agent-root{display:none!important}' }); // without the recording bar or the widget
+        shots[stepKey(step)] = { image: image.toString('base64'), box };
+      });
+      const ok = passed(journey, results);
+      this.passed = ok ? { key: replayKey(journey), shots } : undefined;
+      return { results, passed: ok, shots: Object.fromEntries(journey.steps.map((s) => [s.id, shots[stepKey(s)]]).filter(([, v]) => v)) };
     } finally {
-      this.setState('review');
+      this.recording.paused = wasPaused;
+      this.recording.hideWidget = false;
+      void this.page?.evaluate('window.__jaSync?.()').catch(() => {});
+      if ((this.state as Sandbox['state']) === 'replaying') this.setState('recording'); // not if it closed meanwhile
+      this.emitSteps();
     }
-  }
-
-  /** Back to recording after a review, keeping the steps so far. */
-  resume() {
-    this.recording.paused = false;
-    this.draft = undefined;
-    this.replay = undefined;
-    this.setState('recording');
   }
 
   subscribe(listener: (e: SandboxEvent) => void) {
@@ -190,7 +207,7 @@ export class Sandbox {
   }
 
   private stepsEvent(): SandboxEvent {
-    return { type: 'steps', steps: this.draft?.steps ?? this.recording.steps, paused: this.recording.paused, not_unique: [...this.recording.notUnique] };
+    return { type: 'steps', steps: this.recording.steps, paused: this.recording.paused, not_unique: [...this.recording.notUnique] };
   }
 
   private emitSteps() {
@@ -207,6 +224,17 @@ export class Sandbox {
   private emit(event: SandboxEvent) {
     for (const listener of this.listeners) listener(event);
   }
+}
+
+/** The widget as the snippet would load it, top window only, skipped when the site already has its own tag. */
+export function widgetScript(widget: { js: string; api: string }, agentId: string) {
+  return `(() => {
+  if (window.top !== window || !/^https?:$/.test(location.protocol)) return;
+  window.JourneyAgentConfig = { api: ${JSON.stringify(widget.api)}, agent: ${JSON.stringify(agentId)} };
+  const run = () => { if (!document.querySelector('script[data-agent][src*="widget"]')) { ${widget.js}
+ } };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run); else run();
+})();`;
 }
 
 /** Checks untrusted input from the dashboard; returns null when it isn't a valid event. */

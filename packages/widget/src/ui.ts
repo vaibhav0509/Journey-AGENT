@@ -22,17 +22,24 @@ const CSS = `
 .cursor{position:fixed;left:0;top:0;width:0;height:0;border-left:13px solid #161a22;border-top:8px solid transparent;border-bottom:8px solid transparent;filter:drop-shadow(0 0 1.5px #fff);pointer-events:none;z-index:2147483647;transition:transform .5s ease}
 .card{position:fixed;z-index:2147483647;background:#fff;color:#161a22;border:1px solid #d9dde5;border-radius:10px;padding:12px 14px;width:270px;max-width:calc(100vw - 32px);box-shadow:0 8px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:8px}
 .corner{right:16px;bottom:76px}
-.launcher{position:fixed;right:16px;bottom:16px;width:48px;height:48px;border-radius:50%;border:none;background:#3346d3;color:#fff;font:600 20px/1 system-ui,sans-serif;z-index:2147483645;box-shadow:0 4px 14px rgba(0,0,0,.2)}
+.launcher{position:fixed;right:16px;bottom:16px;width:48px;height:48px;border-radius:50%;border:none;background:var(--a,#3346d3);color:#fff;font:600 20px/1 system-ui,sans-serif;z-index:2147483645;box-shadow:0 4px 14px rgba(0,0,0,.2)}
 .panel{position:fixed;right:16px;bottom:76px;width:340px;max-width:calc(100vw - 32px);height:440px;max-height:calc(100vh - 100px);display:flex;flex-direction:column;background:#fff;color:#161a22;border:1px solid #d9dde5;border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.18);z-index:2147483645}
 .panel header{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid #d9dde5;font-weight:600}
 .log{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
 .msg{padding:7px 10px;border-radius:10px;max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere}
-.msg.user{align-self:flex-end;background:#3346d3;color:#fff}
+.msg.user{align-self:flex-end;background:var(--a,#3346d3);color:#fff}
 .msg.bot{align-self:flex-start;background:#eef0f4}
-.offer{border:1px solid #3346d3;border-radius:10px;padding:10px;background:#e7eafc;display:flex;flex-direction:column;gap:6px}
+.offer{border:1px solid var(--a,#3346d3);border-radius:10px;padding:10px;background:color-mix(in srgb,var(--a,#3346d3) 10%,#fff);display:flex;flex-direction:column;gap:6px}
 .panel form{display:flex;gap:6px;padding:8px;border-top:1px solid #d9dde5}
 .panel input{flex:1;min-width:0;border:1px solid #d9dde5;border-radius:6px;padding:7px 9px}
-:host([data-position=left]) :is(.corner,.launcher,.panel){left:16px;right:auto}
+:host([data-position=left]) :is(.corner,.launcher,.panel,.greet){left:16px;right:auto}
+.launcher.pill{width:auto;padding:0 18px;border-radius:24px;font-size:15px}
+:host([data-layout=panel]) .panel{top:0;bottom:0;right:0;width:380px;height:auto;max-height:none;border-radius:0;border-width:0 0 0 1px}
+:host([data-layout=panel][data-position=left]) .panel{left:0;right:auto;border-width:0 1px 0 0}
+:host([data-layout=panel]) .launcher[aria-expanded=true]{display:none}
+.greet{position:fixed;right:16px;bottom:76px;max-width:260px;background:#fff;color:#161a22;border:1px solid #d9dde5;border-radius:12px;padding:10px 32px 10px 12px;box-shadow:0 6px 18px rgba(0,0,0,.16);z-index:2147483645;cursor:pointer}
+.greet button{position:absolute;top:4px;right:4px;border:0;padding:2px 7px;background:none}
+.foot{font-size:11px;color:#5b6372;text-align:center;padding:0 8px 8px}
 .title{font-weight:600}
 .meta{font-size:12px;color:#5b6372}
 [hidden]{display:none!important}
@@ -40,8 +47,8 @@ p{margin:0}
 ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
 .row{display:flex;gap:6px;flex-wrap:wrap}
 button{cursor:pointer;border:1px solid #d9dde5;background:#fff;color:#161a22;border-radius:6px;padding:5px 10px;font-weight:500}
-button.primary{background:#3346d3;border-color:#3346d3;color:#fff}
-button:focus-visible{outline:2px solid #3346d3;outline-offset:2px}
+button.primary{background:var(--a,#3346d3);border-color:var(--a,#3346d3);color:#fff}
+button:focus-visible{outline:2px solid var(--a,#3346d3);outline-offset:2px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.cursor{transition:none}}
 `;
@@ -71,8 +78,22 @@ export class Ui {
     this.host.dataset.position = position;
     const root = this.host.attachShadow({ mode: 'open' });
     this.live.setAttribute('aria-live', 'polite');
-    root.append(h('style', { textContent: CSS }), this.live, this.dock, this.layer);
+    // A constructed sheet also works on sites whose CSP blocks inline <style>; old browsers get the element.
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(CSS);
+      root.adoptedStyleSheets = [sheet];
+    } catch {
+      root.append(h('style', { textContent: CSS }));
+    }
+    root.append(this.live, this.dock, this.layer);
     document.body.append(this.host);
+  }
+
+  /** The author's colour and layout (from the agent's appearance settings). */
+  look(color: string, layout: 'popover' | 'panel') {
+    this.host.style.setProperty('--a', color);
+    this.host.dataset.layout = layout;
   }
 
   offer(title: string, steps: number, onAccept: () => void, onDecline: () => void) {

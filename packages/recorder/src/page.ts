@@ -1,5 +1,6 @@
 // Injected into every page of the recording browser. Shows the recording bar and hover trace,
 // turns the author's clicks, typing and Enter presses into steps, and hands them to Node (record.ts).
+import { HOST_TAG } from '@journey-agent/widget/finder';
 import { actionable, isSensitive, labelOf, looksDestructive, selectorsFor, urlPattern } from './selectors.ts';
 
 /** A step as captured in the page; Node adds the id and validates it. */
@@ -19,6 +20,7 @@ export interface CapturedStep {
 interface RecorderState {
   count: number;
   paused: boolean;
+  hideWidget: boolean;
 }
 
 declare global {
@@ -29,6 +31,8 @@ declare global {
     __jaFinish?(): Promise<void>;
     __jaState?(): Promise<RecorderState>;
     __jaRecorderLoaded?: boolean;
+    /** Re-reads the state; the remote sandbox calls it after switching Browse/Record from the dashboard. */
+    __jaSync?(): void;
   }
 }
 
@@ -67,9 +71,14 @@ function start() {
   root.append(h('style', { textContent: `${CSS}[hidden]{display:none!important}` }), bar, outline, tip, flash);
   document.documentElement.append(host);
 
-  let state: RecorderState = { count: 0, paused: false };
+  let state: RecorderState = { count: 0, paused: false, hideWidget: true };
+  // A constructed sheet, so sites whose CSP blocks inline styles still hide it.
+  const hideWidget = new CSSStyleSheet();
+  hideWidget.replaceSync(`html[data-ja-hide-widget] ${HOST_TAG}{display:none!important}`);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, hideWidget];
   const show = (s: RecorderState) => {
     state = s;
+    document.documentElement.toggleAttribute('data-ja-hide-widget', s.hideWidget);
     bar.classList.toggle('paused', s.paused);
     label.textContent = s.paused ? `Paused · ${s.count} steps` : `Recording · ${s.count} steps`;
     pause.textContent = s.paused ? 'Resume' : 'Pause';
@@ -81,7 +90,8 @@ function start() {
     clearTimeout(flashTimer);
     flashTimer = window.setTimeout(() => (flash.hidden = true), 2500);
   };
-  void window.__jaState?.().then(show);
+  window.__jaSync = () => void window.__jaState?.().then(show);
+  window.__jaSync();
   pause.onclick = () => void window.__jaPause?.().then(show);
   undo.onclick = () => void window.__jaUndo?.().then((s) => (show(s), notify('Removed the last step')));
   finish.onclick = () => {

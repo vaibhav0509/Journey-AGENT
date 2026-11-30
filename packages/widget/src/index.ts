@@ -1,5 +1,5 @@
 import { parseJourney } from '@journey-agent/step-format';
-import { Chat } from './chat.ts';
+import { Chat, hiddenOn, type Look } from './chat.ts';
 import { loadProgress, play, stop } from './player.ts';
 import { Ui } from './ui.ts';
 
@@ -11,8 +11,10 @@ export interface JourneyAgentApi {
 export interface JourneyAgentConfig {
   api: string;
   agent: string;
-  /** Corner for the chat button; "left" when the site already uses the bottom-right corner. */
+  /** Corner for the chat button; "left" when the site already uses the bottom-right corner. Overrides the dashboard setting. */
   position?: 'left' | 'right';
+  /** Set only by the dashboard's preview page. */
+  preview?: string;
 }
 
 declare global {
@@ -32,7 +34,24 @@ const MOBILE_MAX_PX = 640; // shortcut: plan leaves the mobile width "to set"
 
 let ui: Ui | null = null;
 let enabled = false;
-const getUi = () => (ui ??= new Ui(settings.position === 'left' ? 'left' : 'right'));
+let position: 'left' | 'right' = settings.position === 'left' ? 'left' : 'right';
+const getUi = () => (ui ??= new Ui(position));
+
+/** apps/server/src/agents.ts Appearance, as /config sends it. */
+interface Appearance extends Look {
+  color: string;
+  layout: 'popover' | 'panel';
+  position: 'left' | 'right';
+  hidden_pages: string[];
+}
+
+/** Builds the chat with the author's look. The snippet's data-position wins over the setting. */
+function mount(name: string, look: Appearance, chat: Omit<ConstructorParameters<typeof Chat>[1], 'title' | 'look'>) {
+  if (!settings.position) position = look.position === 'left' ? 'left' : 'right';
+  const u = getUi();
+  u.look(look.color, look.layout);
+  return new Chat(u, { ...chat, title: name, look });
+}
 
 // shortcut: errors go to the console until the backend has an endpoint for them (plan 5.3 "never break the host page")
 function report(error: unknown) {
@@ -73,15 +92,34 @@ async function startJourney(id: string) {
 
 window.JourneyAgent = { startJourney: guard(startJourney), dismiss: guard(stop) };
 
+// Design tab preview (apps/dashboard preview.html): draws the chat with the settings the dashboard posts; no network.
+const preview = guard(() => {
+  addEventListener('message', (e) => {
+    const data = e.data as { type?: string; name?: string; appearance?: Appearance } | null;
+    if (e.source !== parent || data?.type !== 'ja-preview' || !data.appearance) return;
+    ui?.host.remove();
+    ui = null;
+    position = data.appearance.position === 'left' ? 'left' : 'right';
+    mount(data.name ?? 'Assistant', data.appearance, { api: '', agent: '', onAccept: () => {} }).demo(data.name ?? 'Assistant');
+  });
+  parent.postMessage({ type: 'ja-preview-ready' }, '*'); // carries no data
+});
+
 const init = guard(async () => {
+  if (settings.preview) return preview();
   if (!api || !agent) throw new Error('the script tag needs data-api and data-agent');
   const res = await fetch(`${api}/v1/agents/${encodeURIComponent(agent)}/config`);
   if (!res.ok) throw new Error(`agent config: HTTP ${res.status}`);
-  const config = (await res.json()) as { enabled: boolean; name: string };
+  const config = (await res.json()) as { enabled: boolean; name: string; appearance?: Appearance };
   // Kill switch (plan 5.3): a disabled agent renders nothing, and a walkthrough in progress is dropped.
   if (!config.enabled) return stop();
   enabled = true;
-  new Chat(getUi(), { api, agent, title: config.name, onAccept: guard(begin) });
+  const look = config.appearance;
+  // Hidden pages: no chat button there, but a walkthrough already under way carries on.
+  if (!look || !hiddenOn(look.hidden_pages, location.pathname)) {
+    if (look) mount(config.name, look, { api, agent, onAccept: guard(begin) });
+    else new Chat(getUi(), { api, agent, title: config.name, onAccept: guard(begin) });
+  }
   const progress = loadProgress();
   if (progress) await play(getUi(), progress.journey, progress.index, progress.mode);
 });

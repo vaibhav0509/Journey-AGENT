@@ -25,10 +25,9 @@ test('editing a walkthrough step is live for the widget, with a new version', as
   const narration = `Scroll down to his work first (${Date.now()}).`;
   await page.getByRole('tab', { name: /Walkthroughs/ }).click();
   await page.getByRole('button', { name: /See Vaibhav's featured project/ }).click();
-  await page.locator('.stop-head').first().click();
-  await page.getByLabel('What the bubble says').fill(narration);
+  await page.getByLabel('What the bubble says in step 1').fill(narration);
   await page.getByRole('button', { name: 'Save walkthrough' }).click();
-  await expect(page.getByText(`Version ${before + 1}, live.`)).toBeVisible();
+  await expect(page.getByText(`Saved as version ${before + 1}. It’s live now.`)).toBeVisible();
   const journey = await (await request.get(url)).json();
   expect(journey.version).toBe(before + 1);
   expect(journey.steps[0].narration).toBe(narration);
@@ -44,7 +43,37 @@ test('turning the agent off needs a confirm and hides the widget', async ({ page
   expect((await (await request.get('http://localhost:8787/v1/agents/vaibhav/config')).json()).enabled).toBe(true);
 });
 
-test('record, replay and publish a walkthrough in the remote sandbox', async ({ page, browser, request }) => {
+test('test chat answers in text and shows walkthrough offers', async ({ page }) => {
+  await page.getByRole('tab', { name: 'Test chat' }).click();
+  await page.getByLabel('Message').fill('hello');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.locator('.bubble.assistant').first()).toContainText('mock model');
+  await page.getByLabel('Message').fill('How do I see his work?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.locator('.bubble.assistant').nth(1).locator('.offer')).toContainText('Offers the walkthrough');
+  await page.getByRole('button', { name: 'New chat' }).click();
+  await expect(page.locator('.bubble')).toHaveCount(0);
+});
+
+test('design: the preview shows the real widget, and a saved look reaches the widget config', async ({ page, request }) => {
+  await page.getByRole('tab', { name: 'Design' }).click();
+  const preview = page.frameLocator('iframe[title="Widget preview"]');
+  await expect(preview.getByRole('button', { name: 'Show me' })).toBeVisible(); // the sample conversation's offer
+  await page.getByText('Side panel, left').click();
+  await page.getByLabel('Greeting bubble').fill('Need a hand?');
+  await expect(preview.getByText('Need a hand?')).toBeVisible();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Saved. It’s live now.')).toBeVisible();
+  const look = (await (await request.get('http://localhost:8787/v1/agents/vaibhav/config')).json()).appearance;
+  expect([look.layout, look.position, look.greeting]).toEqual(['panel', 'left', 'Need a hand?']);
+  // Put it back for the other tests.
+  await page.getByText('Window, right').click();
+  await page.getByLabel('Greeting bubble').fill('');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Saved. It’s live now.')).toBeVisible();
+});
+
+test('record, test and save a walkthrough in the sandbox browser, with screenshots', async ({ page, browser, request }) => {
   test.setTimeout(90_000);
   // Its own agent on localhost, so the widget tests' `demo` agent is untouched.
   const name = `Sandbox test ${Date.now()}`;
@@ -54,13 +83,14 @@ test('record, replay and publish a walkthrough in the remote sandbox', async ({ 
   await page.getByLabel('Website it runs on').fill('localhost');
   await page.getByRole('button', { name: 'Create agent' }).click();
   await page.getByRole('tab', { name: /Walkthroughs/ }).click();
-  await page.getByRole('button', { name: 'Record a walkthrough' }).click();
+  await page.getByRole('button', { name: 'New walkthrough' }).click();
   await page.getByLabel('Title').fill('Open contacts');
   await page.getByLabel('Start page').fill('http://localhost:4173/');
-  await page.getByRole('button', { name: 'Start recording' }).click();
+  await page.getByRole('button', { name: 'Open the browser' }).click();
 
   const screen = page.getByLabel('Your website in the sandbox browser. Click and type here.');
   await expect(screen.locator('img')).toHaveAttribute('src', /^data:image\/jpeg/);
+  await page.getByRole('button', { name: 'Record', exact: true }).click();
   // Where to click: the same pages in a browser with the sandbox's viewport.
   const ref = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const clickAt = async (refUrl: string, target: ReturnType<typeof ref.getByRole>) => {
@@ -69,18 +99,33 @@ test('record, replay and publish a walkthrough in the remote sandbox', async ({ 
     const s = (await screen.boundingBox())!;
     await page.mouse.click(s.x + ((b.x + b.width / 2) * s.width) / 1280, s.y + ((b.y + b.height / 2) * s.height) / 800);
   };
+  const cards = page.locator('.step-card');
   await clickAt('http://localhost:4173/', ref.getByRole('link', { name: 'Contacts' }).first());
-  await expect(page.getByRole('heading', { name: '1 step' })).toBeVisible();
+  await expect(cards).toHaveCount(1);
   await clickAt('http://localhost:4173/contacts.html', ref.getByRole('link', { name: 'Import contacts' }));
-  await expect(page.getByRole('heading', { name: '2 steps' })).toBeVisible();
+  await expect(cards).toHaveCount(2);
   await ref.close();
 
-  await page.getByRole('button', { name: 'Finish recording' }).click();
-  await page.getByRole('button', { name: 'Replay to check' }).click();
-  await expect(page.getByText('Every step was found. Publishing makes it live.')).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Publish walkthrough' }).click();
-  await expect(page.getByRole('button', { name: /Open contacts/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save walkthrough' })).toBeDisabled();
+  await page.getByLabel('What the bubble says in step 1').fill('Open your contacts.');
+  await page.getByRole('button', { name: 'Test', exact: true }).click();
+  await expect(page.getByText('Every step played. You can save.')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: 'Screenshot of step 2' })).toBeVisible();
+  await page.getByRole('button', { name: 'Save walkthrough' }).click();
+  await expect(page.getByText('Saved as version 1. It’s live now.')).toBeVisible();
 
   const journey = await (await request.get(`http://localhost:8787/v1/agents/${agentId}/journeys/open-contacts`, { headers: { origin: 'http://localhost:4173' } })).json();
   expect(journey.steps.map((s: { selector: string }) => s.selector)).toEqual(['role=link[name="Contacts"]', '[data-testid="import-btn"]']);
+  expect(journey.steps[0].narration).toBe('Open your contacts.');
+  const shots = await (await request.get(`http://localhost:8787/admin/v1/agents/${agentId}/journeys/open-contacts/screenshots`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+  expect(Object.keys(shots)).toHaveLength(2);
+  await page.getByRole('button', { name: 'Close the browser' }).click();
+});
+
+test('the record form says what is missing instead of a disabled button', async ({ page }) => {
+  await page.getByRole('tab', { name: /Walkthroughs/ }).click();
+  await page.getByRole('button', { name: 'New walkthrough' }).click();
+  await page.getByRole('button', { name: 'Open the browser' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Give the walkthrough a title first; its id comes from the title.');
+  await page.getByRole('button', { name: '← All walkthroughs' }).click();
 });

@@ -95,7 +95,7 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] `apps/dashboard` (React 19, Vite 8, no component library): token gate, agent rail, Instructions (`system.md`), Settings (name, websites, limits), kill switch with in-page confirm, Walkthroughs drawn as a route (narration, visitor-only step, if missing), Embed snippet, new agent. Light and dark, works at phone width. Served by the API at `/dashboard` with a strict CSP.
 - [x] Tests: admin API unit test; store tests for agents (memory, and Postgres on a throwaway Neon branch, since deleted); 3 Playwright tests (wrong token, step edit is live with a new version, kill switch). Totals: 29 unit (+3 with a database), 14 e2e.
 - [ ] Railway: set `ADMIN_TOKEN`, push, redeploy; then open `/dashboard`.
-- [ ] Next for the dashboard: test chat, draft/publish/rollback with the replay gate (plan 5.7), login (decision #9).
+- [ ] Next for the dashboard: draft/publish/rollback with the replay gate (plan 5.7), login (decision #9).
 
 ### Slice 9: remote sandbox recorder in the dashboard (plan 5.4 remote option)
 
@@ -104,7 +104,33 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] Dashboard: "Record a walkthrough" (setup, live browser with address bar, back, reload, live route of steps with not-unique warnings, replay results per step, publish).
 - [x] Docker image installs Chromium (`playwright install --with-deps chromium`). Not built locally (Docker not running); first build is on Railway.
 - [x] Tests: sandbox route checks (bad start page incl. metadata IP and file://, bad id, no publish without replay), netguard tests, and an e2e test that records, replays and publishes through the dashboard on the demo site. Totals: 32 unit (+3 with a database), 15 e2e.
-- [ ] Deploy: push and check the Railway build and memory with a real recording on vaibhav0509.com.
+- [x] Forms say what is missing ("Give the walkthrough a title first.") instead of a silently disabled button; e2e test added (16 e2e).
+- [x] Deployed to Railway (dashboard bundle with the recorder confirmed live). Not yet confirmed: Chromium starting there and its memory use.
+- [ ] Record a real walkthrough on vaibhav0509.com through the deployed sandbox.
+- [x] Notion plan updated with a section 11 "Progress" (2026-11-27).
+
+### Slice 10: test chat in the dashboard (plan Phase 5)
+
+- [x] "Test chat" tab: talk to an agent with its saved instructions and walkthroughs, without embedding it, also while it is off. Offers show as a card (title and step count); they can't be played there, since there is no site.
+- [x] `POST /admin/v1/agents/<id>/chat`: same `runTurn()`, prompt order, tool validation and daily token cap as visitors; tokens counted. Stateless: the dashboard sends the chat so far as plain text (user/assistant only, checked); offers in history are kept as text only.
+- [x] Tests: server unit test (token, unknown agent, bad history, disabled agent answers, history order, offer); e2e (text reply, offer card, new chat). Totals: 33 unit (+3 with a database), 17 e2e.
+
+### Slice 11: walkthrough editor with the browser beside it (plan Phase 5, 5.4; layout after the Karumi journey editor)
+
+- [x] Recorder and editor merged: steps on the left (title, description, intents as chips, start page; per step: bubble text, stops if it fails, only the visitor does this, reorder, remove), sandbox browser on the right with **Browse** / **Record** / **Test**.
+- [x] Sandbox lag fixed: queued mouse moves were sent one by one, so clicks waited behind them. Moves now replace each other and wheel deltas add up while a request is in flight.
+- [x] Server gate: a save that changes `replayKey()` (start page, types, selectors, values) needs a passing sandbox test of exactly those steps; text-only edits save directly. Unit-tested both ways.
+- [x] Masked step screenshots (plan 5.4/Phase 5): taken during Test, form fields masked, recording bar hidden; saved with the steps they belong to (`003_screenshots.sql`, keyed by what the step points at, so text edits keep them); shown as thumbnails with the element outlined. Store test passed on memory and on a throwaway Neon branch (since deleted).
+- [x] e2e: record two steps, edit text, Save blocked until Test passes, Test, Save, screenshots stored.
+- [x] The sandbox adds the agent's widget to every page it opens (like the snippet; skipped when the site has its own tag), calling the API at the address the dashboard used. Hidden in Record and during Test, so it never becomes a step or shows in screenshots. Checked on vaibhav0509.com locally (the dev-only browser flag lets the public site reach localhost; on Railway the API is public).
+
+### Slice 12: widget design (not in the plan; asked for on 2026-11-30, after the Karumi design screen)
+
+- [x] Per-agent `appearance`: colour, layout (window or side panel), side, chat button (icon or text + label), greeting bubble (once per visit), message box text, caption, hidden pages (`/x` or `/x/*`). Validated in `parseAgent()`, sent with `/config`, so no snippet change; `data-position` still wins.
+- [x] Widget: accent colour via a CSS variable; styles through a constructed stylesheet (works on sites whose CSP blocks inline styles; `<style>` fallback). Size 18.2 → 20.7 KB.
+- [x] Design tab with a live preview: `preview.html` runs the real widget with `data-preview`, which only draws a sample chat from settings posted by the parent page (no network). Dashboard CSP is now `frame-ancestors 'self'` for that frame.
+- [x] Tests: appearance validation and config (unit), hidden pages (unit), Design tab preview + save reaching `/config` (e2e). Totals: 34 unit (+3 with a database), 18 e2e.
+- [ ] Not done from the Karumi screens: centered layout, orb/card launchers, logo upload, waiting phrases, voice, gradient colours, movable launcher, height.
 
 ## Demo on vaibhav0509.com: what's left
 
@@ -146,6 +172,7 @@ Recommended order:
 - `server/server.ts`: per-minute rate-limit windows in memory, per instance; move to the store before running more than one replica.
 - `server/store.ts`: expired sessions are deleted when a new chat starts; move to a scheduled job if traffic grows.
 - `server/server.ts`: one shared `ADMIN_TOKEN` instead of login; dashboard saves go live at once (no draft/publish) and the last save wins if two tabs edit the same thing.
+- `server/store.ts`: step screenshots are base64 JPEGs in Postgres (about 100 KB each); move to object storage if walkthroughs get many steps.
 - `server/sandbox.ts`: the sandbox browser runs inside the API process, which holds the LLM key, database URL and admin token; move it to its own service with no secrets before anyone but the owner records. DNS is checked by us, then resolved again by Chromium (DNS rebinding window). No file uploads, drags, or multi-key shortcuts; pop-ups are closed.
 - `server/main.ts`: agent folders only seed new agents and walkthroughs; `npm run replay -- --publish` writes a file, which reaches a database-backed server only for a new walkthrough id.
 - `server/chat.ts`: keyword candidate matching; history = last 10 turns, no summary.
@@ -160,4 +187,4 @@ Recommended order:
 - Production model: the free OpenRouter model is fine for development; free models usually have tight rate limits, so choose a paid one before launch.
 - Plan section 8: #1 dashboard component library, #9 auth, #11 observability tools. (#3 backend: TypeScript on `node:http` so far; #6 LLM interface: OpenAI-compatible.)
 - All values the plan marks "to set": the limits in `agent.json`, size budget, retention, eval threshold, mobile width, replay frequency.
-- Widget look: fixed neutral theme today; whether authors can set an accent colour is not in the plan.
+- Widget look: authors can now set colour, layout and texts (Slice 12); add it to the plan, or trim it.

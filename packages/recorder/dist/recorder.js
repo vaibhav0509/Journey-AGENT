@@ -1,6 +1,7 @@
 "use strict";
 (() => {
   // ../widget/src/finder.ts
+  var HOST_TAG = "journey-agent-root";
   var TAG_ROLES = {
     BUTTON: "button",
     SELECT: "combobox",
@@ -148,9 +149,13 @@ button:focus-visible{outline:2px solid #8a98ff;outline-offset:2px}
     const flash = h("div", { className: "flash", hidden: true });
     root.append(h("style", { textContent: `${CSS2}[hidden]{display:none!important}` }), bar, outline, tip, flash);
     document.documentElement.append(host);
-    let state = { count: 0, paused: false };
+    let state = { count: 0, paused: false, hideWidget: true };
+    const hideWidget = new CSSStyleSheet();
+    hideWidget.replaceSync(`html[data-ja-hide-widget] ${HOST_TAG}{display:none!important}`);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, hideWidget];
     const show = (s) => {
       state = s;
+      document.documentElement.toggleAttribute("data-ja-hide-widget", s.hideWidget);
       bar.classList.toggle("paused", s.paused);
       label.textContent = s.paused ? `Paused \xB7 ${s.count} steps` : `Recording \xB7 ${s.count} steps`;
       pause.textContent = s.paused ? "Resume" : "Pause";
@@ -162,7 +167,8 @@ button:focus-visible{outline:2px solid #8a98ff;outline-offset:2px}
       clearTimeout(flashTimer);
       flashTimer = window.setTimeout(() => flash.hidden = true, 2500);
     };
-    void window.__jaState?.().then(show);
+    window.__jaSync = () => void window.__jaState?.().then(show);
+    window.__jaSync();
     pause.onclick = () => void window.__jaPause?.().then(show);
     undo.onclick = () => void window.__jaUndo?.().then((s) => (show(s), notify("Removed the last step")));
     finish.onclick = () => {

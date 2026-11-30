@@ -19,6 +19,8 @@ export interface RecordingOptions {
 export class Recording {
   readonly steps: Step[] = [];
   paused = false;
+  /** Hides the site's chat widget even while paused (the remote sandbox sets it during a replay). */
+  hideWidget = false;
   locale = 'en';
   /** Steps whose selector matched more than one element when recorded. */
   readonly notUnique = new Set<string>();
@@ -33,7 +35,8 @@ export class Recording {
 
   /** Must run before the first page opens in the context. */
   async attach(context: BrowserContext) {
-    const state = () => ({ count: this.steps.length, paused: this.paused });
+    // The widget is hidden while recording, so clicks on the chat never become steps.
+    const state = () => ({ count: this.steps.length, paused: this.paused, hideWidget: this.hideWidget || !this.paused });
     await context.exposeBinding('__jaState', state);
     await context.exposeBinding('__jaPause', () => ((this.paused = !this.paused), state()));
     await context.exposeBinding('__jaUndo', () => (this.steps.pop(), state()));

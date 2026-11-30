@@ -11,6 +11,12 @@ export interface Session {
   turns: Turn[];
 }
 
+/** A masked step screenshot (base64 JPEG of the sandbox viewport) and where the step's element was. */
+export interface Shot {
+  image: string;
+  box: { x: number; y: number; width: number; height: number } | null;
+}
+
 export interface Store {
   /** False when the store is full. */
   createSession(token: string, session: Session): Promise<boolean>;
@@ -29,6 +35,9 @@ export interface Store {
   saveAgent(agent: Agent): Promise<void>;
   saveJourney(agentId: string, journey: JourneyVersion): Promise<void>;
   deleteJourney(agentId: string, journeyId: string): Promise<void>;
+  /** Replaces a journey's screenshots, by step key. */
+  saveScreenshots(agentId: string, journeyId: string, shots: Record<string, Shot>): Promise<void>;
+  getScreenshots(agentId: string, journeyId: string): Promise<Record<string, Shot>>;
   close(): Promise<void>;
 }
 
@@ -38,6 +47,7 @@ export function memoryStore(now = Date.now): Store {
   const sessions = new Map<string, Session & { busy: boolean }>();
   const daily = new Map<string, number>();
   const agents = new Map<string, Agent>();
+  const shots = new Map<string, Record<string, Shot>>();
   return {
     async createSession(token, session) {
       for (const [k, s] of sessions) if (s.expiresAt <= now() && !s.busy) sessions.delete(k);
@@ -87,6 +97,13 @@ export function memoryStore(now = Date.now): Store {
     },
     async deleteJourney(agentId, journeyId) {
       agents.get(agentId)?.journeys.delete(journeyId);
+      shots.delete(`${agentId}/${journeyId}`);
+    },
+    async saveScreenshots(agentId, journeyId, s) {
+      shots.set(`${agentId}/${journeyId}`, s);
+    },
+    async getScreenshots(agentId, journeyId) {
+      return shots.get(`${agentId}/${journeyId}`) ?? {};
     },
     async close() {},
   };
@@ -166,6 +183,16 @@ export function postgresStore(connectionString: string): Store {
     },
     async deleteJourney(agentId, journeyId) {
       await pool.query('DELETE FROM journeys WHERE agent_id = $1 AND journey_id = $2', [agentId, journeyId]);
+    },
+    async saveScreenshots(agentId, journeyId, s) {
+      await pool.query(
+        'INSERT INTO journey_screenshots (agent_id, journey_id, shots) VALUES ($1, $2, $3) ON CONFLICT (agent_id, journey_id) DO UPDATE SET shots = EXCLUDED.shots, updated_at = now()',
+        [agentId, journeyId, s],
+      );
+    },
+    async getScreenshots(agentId, journeyId) {
+      const { rows } = await pool.query('SELECT shots FROM journey_screenshots WHERE agent_id = $1 AND journey_id = $2', [agentId, journeyId]);
+      return rows[0]?.shots ?? {};
     },
     close: () => pool.end(),
   };

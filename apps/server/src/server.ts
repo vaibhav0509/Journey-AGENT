@@ -5,7 +5,7 @@ import type { LlmConfig } from '@journey-agent/llm';
 import { JourneyError, parseJourney, type JourneyVersion } from '@journey-agent/step-format';
 import { AgentError, agentSettings, originAllowed, parseAgent, type Agent } from './agents.ts';
 import { runTurn, type ServerEvent, type Turn } from './chat.ts';
-import { parseInput, Sandbox, VIEWPORT, type SandboxOptions } from './sandbox.ts';
+import { parseInput, replayKey, Sandbox, stepKey, VIEWPORT, type SandboxOptions } from './sandbox.ts';
 import { memoryStore, type Store } from './store.ts';
 
 const SESSION_IDLE_MS = 30 * 60_000;
@@ -111,7 +111,8 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
         'content-type': CONTENT_TYPES[file.slice(file.lastIndexOf('.'))] ?? 'application/octet-stream',
         'cache-control': file.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
         // Fonts come from Google Fonts, sandbox frames are data: images; everything else from this server only.
-        'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'",
+        // frame-ancestors 'self': the Design tab shows preview.html (the real widget) in a frame.
+        'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'self'",
         'x-content-type-options': 'nosniff',
       });
       return res.end(dashboard.get(file));
@@ -131,7 +132,7 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       if (!agent) throw new HttpError(404, 'Unknown agent');
       if (!allow(`ip:${ip}`, agent.limits.requestsPerMinutePerIp * 4)) throw new HttpError(429, 'Too many requests');
       cors(res, agent, origin);
-      if (agentPath[2] === 'config') return json(res, 200, { enabled: agent.enabled, name: agent.name }, 'max-age=30');
+      if (agentPath[2] === 'config') return json(res, 200, { enabled: agent.enabled, name: agent.name, appearance: agent.appearance }, 'max-age=30');
       const journey = agent.enabled ? agent.journeys.get(decodeURIComponent(agentPath[3])) : undefined;
       if (!journey) throw new HttpError(404, 'Unknown journey');
       return json(res, 200, journey, 'max-age=60');
@@ -216,9 +217,15 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
   const agentDetail = (a: Agent) => ({ id: a.id, ...agentSettings(a), journeys: [...a.journeys.values()] });
 
   const saveJourney = async (agent: Agent, journey: JourneyVersion) => {
+    const previous = agent.journeys.get(journey.journey_id);
+    // New or changed steps (what replay depends on) need a passing replay of exactly these steps in the sandbox (plan 5.4 step 4).
+    const changed = !previous || replayKey(previous) !== replayKey(journey);
+    const replayed = changed && sandbox?.options.agentId === agent.id && sandbox.options.journeyId === journey.journey_id && sandbox.passed?.key === replayKey(journey) ? sandbox.passed : undefined;
+    if (changed && !replayed) throw new HttpError(409, 'Test the walkthrough in the browser first: new or changed steps must replay cleanly before they go live.');
     // A new version on every save: visitors mid-walkthrough stay on the version they started (plan 5.3 resume rule).
-    journey.version = Math.max(journey.version, (agent.journeys.get(journey.journey_id)?.version ?? 0) + 1);
+    journey.version = Math.max(journey.version, (previous?.version ?? 0) + 1);
     await store.saveJourney(agent.id, journey);
+    if (replayed) await store.saveScreenshots(agent.id, journey.journey_id, Object.fromEntries(journey.steps.map((s) => [stepKey(s), replayed.shots[stepKey(s)]]).filter(([, v]) => v)));
     agent.journeys.set(journey.journey_id, journey);
     log({ event: 'admin_save_journey', agent: agent.id, journey: journey.journey_id });
     return journey;
@@ -231,9 +238,6 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       if (!agent) throw new HttpError(404, 'Unknown agent');
       const journeyId = String(body.journey_id ?? '');
       if (!JOURNEY_ID.test(journeyId)) throw new HttpError(400, 'Walkthrough id must be lowercase letters, digits and dashes');
-      const title = typeof body.title === 'string' ? body.title.trim() : '';
-      if (!title || title.length > 120) throw new HttpError(400, 'Title must be 1 to 120 characters');
-      const intents = Array.isArray(body.intents) ? body.intents.filter((i): i is string => typeof i === 'string' && !!i.trim()).map((i) => i.trim().slice(0, 100)).slice(0, 20) : [];
       let start: URL;
       try {
         start = new URL(String(body.start_url ?? ''));
@@ -245,13 +249,16 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       }
       await sandbox?.close('Replaced by a new recording.');
       sandbox = undefined;
-      const options = { agentId: agent.id, allowedDomains: agent.allowedDomains, journeyId, title, intents, startUrl: start.href, previousVersion: agent.journeys.get(journeyId)?.version, allowLocal: sandboxAllowLocal };
+      // The widget in the sandbox calls this server by the address the dashboard used (Railway: the public https URL).
+      const proto = trustProxy && req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+      const widget = widgetJs && req.headers.host ? { js: widgetJs, api: `${proto}://${req.headers.host}` } : undefined;
+      const options = { agentId: agent.id, allowedDomains: agent.allowedDomains, journeyId, startUrl: start.href, widget, allowLocal: sandboxAllowLocal };
       sandbox = await startSandbox(options);
       log({ event: 'sandbox_start', agent: agent.id, journey: journeyId });
       return json(res, 200, { id: sandbox.id, viewport: VIEWPORT });
     }
 
-    const m = /^\/sandbox\/([^/]+)\/(events|input|finish|resume|replay|publish)$|^\/sandbox\/([^/]+)$/.exec(path);
+    const m = /^\/sandbox\/([^/]+)\/(events|input|mode|replay)$|^\/sandbox\/([^/]+)$/.exec(path);
     const current = sandbox;
     if (!m || !current || current.id !== (m[1] ?? m[3]) || current.state === 'closed') throw new HttpError(404, 'This recording has ended. Start a new one.');
     const action = m[2];
@@ -279,38 +286,80 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
       res.writeHead(204).end();
       return;
     }
-    if (action === 'finish') {
-      if (current.state !== 'recording') throw new HttpError(409, 'Not recording');
-      return json(res, 200, validated(() => current.finish()));
-    }
-    if (action === 'resume') {
-      if (current.state !== 'review') throw new HttpError(409, 'Nothing to resume');
-      current.resume();
+    if (action === 'mode') {
+      current.setMode((await readJson(req)).record === true);
       return json(res, 200, { ok: true });
     }
-    if (action === 'replay') {
-      if (current.state !== 'review') throw new HttpError(409, 'Finish the recording first');
-      return json(res, 200, await current.runReplay());
+    // replay: the author's current draft, checked like any saved journey and only for this sandbox's walkthrough.
+    const body = await readJson(req, MAX_ADMIN_BODY_BYTES);
+    const journey = validated(() => parseJourney(body.journey));
+    if (journey.journey_id !== current.options.journeyId) throw new HttpError(400, 'This browser was opened for another walkthrough');
+    if (current.state !== 'recording') throw new HttpError(409, 'Wait for the browser to finish');
+    return json(res, 200, await current.runReplay(journey));
+  };
+
+  /**
+   * Test chat (plan Phase 5): the dashboard talks to an agent without embedding it, even while it is off.
+   * Stateless: the dashboard sends the chat so far as plain text. Same prompt, tools, daily cap and token count as visitors.
+   */
+  const testChat = async (req: IncomingMessage, res: ServerResponse, agent: Agent) => {
+    const body = await readJson(req, MAX_ADMIN_BODY_BYTES);
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!text || text.length > agent.limits.maxMessageChars) throw new HttpError(400, `Message must be 1 to ${agent.limits.maxMessageChars} characters`);
+    const history = Array.isArray(body.history) ? body.history : [];
+    if (history.length > agent.limits.maxTurns * 2) throw new HttpError(400, 'This chat has reached its length limit. Start a new one.');
+    const turns: Turn[] = history.map((m: unknown) => {
+      const { role, text: content } = (m ?? {}) as { role?: unknown; text?: unknown };
+      if ((role !== 'user' && role !== 'assistant') || typeof content !== 'string' || content.length > 8000) throw new HttpError(400, 'Bad chat history');
+      return [{ role, content }];
+    });
+
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+    const send = (e: ServerEvent) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+    const used = await store.tokensUsed(agent.id, today());
+    if (used >= agent.limits.dailyTokenCap) {
+      send({ type: 'text', text: CAP_TEXT });
+    } else {
+      const abort = new AbortController();
+      res.on('close', () => abort.abort());
+      try {
+        const result = await runTurn(llm, agent, turns, text, send, abort.signal);
+        await store.addTokens(agent.id, today(), (result.usage?.inputTokens ?? 0) + (result.usage?.outputTokens ?? 0));
+        log({ event: 'test_message', agent: agent.id, model: result.model, tokens_in: result.usage?.inputTokens, tokens_out: result.usage?.outputTokens });
+      } catch (error) {
+        if (!abort.signal.aborted) {
+          log({ level: 'error', event: 'llm_error', agent: agent.id, error: (error as Error).message });
+          send({ type: 'error', message: ERROR_TEXT });
+        }
+      }
     }
-    // publish: only a draft whose last replay passed (same rule as `npm run replay -- --publish`).
-    const agent = agents.get(current.options.agentId);
-    if (!agent || !current.draft || !current.replay?.passed || current.state !== 'review') throw new HttpError(409, 'Replay must pass before publishing');
-    const journey = await saveJourney(agent, structuredClone(current.draft));
-    await current.close('Published.');
-    sandbox = undefined;
-    return json(res, 200, journey);
+    send({ type: 'done' });
+    res.end();
   };
 
   const admin = async (req: IncomingMessage, res: ServerResponse, path: string) => {
     if (path.startsWith('/sandbox')) return sandboxRoute(req, res, path);
+    const chat = /^\/agents\/([^/]+)\/chat$/.exec(path);
+    if (chat && req.method === 'POST') {
+      const agent = agents.get(decodeURIComponent(chat[1]));
+      if (!agent) throw new HttpError(404, 'Unknown agent');
+      return testChat(req, res, agent);
+    }
     if (req.method === 'GET' && path === '/agents') {
       return json(res, 200, [...agents.values()].map((a) => ({ id: a.id, name: a.name, enabled: a.enabled, allowed_domains: a.allowedDomains, journeys: a.journeys.size })));
     }
-    const m = /^\/agents\/([^/]+)(?:\/journeys\/([^/]+))?$/.exec(path);
+    const m = /^\/agents\/([^/]+)(?:\/journeys\/([^/]+)(\/screenshots)?)?$/.exec(path);
     if (!m) throw new HttpError(404, 'Not found');
     const id = decodeURIComponent(m[1]);
     const journeyId = m[2] && decodeURIComponent(m[2]);
     const existing = agents.get(id);
+    if (m[3]) {
+      if (req.method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      const journey = journeyId ? existing?.journeys.get(journeyId) : undefined;
+      if (!journey) throw new HttpError(404, 'Unknown journey');
+      const shots = await store.getScreenshots(id, journeyId);
+      return json(res, 200, Object.fromEntries(journey.steps.map((s) => [s.id, shots[stepKey(s)]]).filter(([, v]) => v)));
+    }
     const body = req.method === 'PUT' ? await readJson(req, MAX_ADMIN_BODY_BYTES) : {};
 
     if (!journeyId && req.method === 'GET') {

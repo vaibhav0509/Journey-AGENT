@@ -7,6 +7,23 @@ export interface ChatOptions {
   title: string;
   /** Called when the visitor clicks "Show me" on an offer. */
   onAccept(journeyId: string): void;
+  look?: Look;
+}
+
+/** The text parts of the agent's appearance settings (apps/server/src/agents.ts Appearance). */
+export interface Look {
+  launcher: 'icon' | 'pill';
+  launcher_label: string;
+  greeting: string;
+  placeholder: string;
+  footer: string;
+}
+
+const GREETED_KEY = 'journey-agent-greeted';
+
+/** "/billing" hides that page only; "/billing/*" hides it and everything under it. */
+export function hiddenOn(pages: string[], path: string) {
+  return pages.some((p) => (p.endsWith('/*') ? path === p.slice(0, -2) || path.startsWith(p.slice(0, -1)) : path === p));
 }
 
 type ServerEvent =
@@ -31,7 +48,8 @@ export class Chat {
   constructor(ui: Ui, options: ChatOptions) {
     this.options = options;
     this.input = document.createElement('input'); // h() props make tsc's union for <input> too complex
-    Object.assign(this.input, { type: 'text', placeholder: 'Ask a question', maxLength: 1000 });
+    const look = options.look;
+    Object.assign(this.input, { type: 'text', placeholder: look?.placeholder || 'Ask a question', maxLength: 1000 });
     this.input.setAttribute('aria-label', 'Ask a question');
     this.log = h('div', { className: 'log' });
     this.log.setAttribute('role', 'log');
@@ -47,10 +65,30 @@ export class Chat {
       this.log,
       form,
     );
+    if (look?.footer) this.panel.append(h('p', { className: 'foot', textContent: look.footer }));
     this.panel.setAttribute('aria-label', options.title);
-    this.launcher = h('button', { type: 'button', className: 'launcher', textContent: '?', onclick: () => this.toggle() });
+    const pill = look?.launcher === 'pill';
+    this.launcher = h('button', { type: 'button', className: pill ? 'launcher pill' : 'launcher', textContent: pill ? look.launcher_label : '?', onclick: () => this.toggle() });
     this.launcher.setAttribute('aria-label', `Open ${options.title}`);
     ui.dock.append(this.panel, this.launcher);
+    if (look?.greeting && !seen()) this.greet(ui, look.greeting);
+  }
+
+  /** The greeting bubble next to the button, once per visit; a click opens the chat. */
+  private greet(ui: Ui, text: string) {
+    const close = button('×', () => (bubble.remove(), markSeen()));
+    close.setAttribute('aria-label', 'Dismiss');
+    const bubble = h('div', { className: 'greet', onclick: (e: Event) => e.target !== close && (bubble.remove(), markSeen(), this.toggle(true)) }, h('p', { textContent: text }), close);
+    ui.dock.append(bubble);
+  }
+
+  /** Preview in the dashboard's Design tab: a sample conversation, no network. */
+  demo(name: string) {
+    this.toggle(true);
+    this.bubble('bot', `Hi! I'm ${name}. Ask me anything about this site.`);
+    this.bubble('user', 'How do I get in touch?');
+    this.bubble('bot', 'I can show you where the contact form is.');
+    this.offer({ type: 'offer', journey_id: 'preview', title: 'Contact us', steps: 3 });
   }
 
   toggle(open = this.panel.hidden) {
@@ -131,6 +169,22 @@ export class Chat {
       button('No thanks', () => done('Offer declined')),
     ));
     this.log.append(card);
+  }
+}
+
+// sessionStorage can throw (privacy settings); then the greeting just shows again.
+function seen() {
+  try {
+    return sessionStorage.getItem(GREETED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function markSeen() {
+  try {
+    sessionStorage.setItem(GREETED_KEY, '1');
+  } catch {
+    // ignore
   }
 }
 

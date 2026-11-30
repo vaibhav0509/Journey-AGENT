@@ -69,8 +69,13 @@ for (const [name, make] of [
 
       await store.saveJourney(id, { ...journey, title: 'Edited' });
       assert.equal((await store.loadAgents()).get(id)!.journeys.get('import-contacts')!.title, 'Edited');
+      const shot = { image: 'abc', box: { x: 1, y: 2, width: 3, height: 4 } };
+      await store.saveScreenshots(id, 'import-contacts', { k1: shot });
+      await store.saveScreenshots(id, 'import-contacts', { k2: shot }); // replaces, never merges
+      assert.deepEqual(await store.getScreenshots(id, 'import-contacts'), { k2: shot });
       await store.deleteJourney(id, 'import-contacts');
       assert.equal((await store.loadAgents()).get(id)!.journeys.size, 0);
+      assert.deepEqual(await store.getScreenshots(id, 'import-contacts'), {}, 'deleted with the journey');
     } finally {
       await store.close();
     }

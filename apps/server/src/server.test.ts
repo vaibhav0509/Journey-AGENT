@@ -5,9 +5,10 @@ import type { AddressInfo } from 'node:net';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadAgents } from './agents.ts';
+import { DEFAULT_APPEARANCE, loadAgents } from './agents.ts';
 import { NO_REPLY_TEXT, OFFER_TEXT, pickCandidates, systemPrompt } from './chat.ts';
 import { CAP_TEXT, createApp, ERROR_TEXT, TURN_LIMIT_TEXT } from './server.ts';
+import { replayKey, stepKey } from './sandbox.ts';
 
 const ORIGIN = 'http://localhost:4173';
 const demoJourney = await readFile(new URL('../agents/demo/journeys/import-contacts.json', import.meta.url), 'utf8');
@@ -163,11 +164,11 @@ test('model failure: a friendly error event, logged', async () => {
 
 test('config and journey endpoints, with the kill switch', async () => {
   const config = await fetch(`${base}/v1/agents/shop/config`, { headers: { origin: ORIGIN } });
-  assert.deepEqual(await config.json(), { enabled: true, name: 'shop' });
+  assert.deepEqual(await config.json(), { enabled: true, name: 'shop', appearance: DEFAULT_APPEARANCE });
   assert.equal(config.headers.get('access-control-allow-origin'), ORIGIN);
   const journey = await fetch(`${base}/v1/agents/shop/journeys/import-contacts`);
   assert.equal(((await journey.json()) as { steps: unknown[] }).steps.length, 4);
-  assert.deepEqual(await (await fetch(`${base}/v1/agents/off/config`)).json(), { enabled: false, name: 'off' });
+  assert.deepEqual(await (await fetch(`${base}/v1/agents/off/config`)).json(), { enabled: false, name: 'off', appearance: DEFAULT_APPEARANCE });
   assert.equal((await fetch(`${base}/v1/agents/off/journeys/import-contacts`)).status, 404);
   assert.equal((await fetch(`${base}/v1/agents/shop/journeys/nope`)).status, 404);
 });
@@ -216,9 +217,15 @@ test('admin API: off without a token, needs the token, saves agents and journeys
     const { id: _id, journeys: _journeys, ...settings } = detail;
     const edited = { ...settings, system_md: 'You sell shoes.', enabled: false };
     assert.equal((await call('PUT', '/agents/shop', edited)).status, 200);
-    assert.deepEqual(await (await fetch(`${url}/v1/agents/shop/config`)).json(), { enabled: false, name: 'shop' }, 'kill switch applies at once');
+    assert.equal(((await (await fetch(`${url}/v1/agents/shop/config`)).json()) as { enabled: boolean }).enabled, false, 'kill switch applies at once');
     assert.equal(((await (await call('GET', '/agents/shop')).json()) as any).journeys.length, 1, 'saving settings keeps journeys');
 
+    const looks = { ...settings.appearance, color: '#0B996E', layout: 'panel', greeting: 'Need a hand?', hidden_pages: ['/billing/*'] };
+    assert.equal((await call('PUT', '/agents/shop', { ...edited, appearance: looks })).status, 200);
+    assert.deepEqual(((await (await fetch(`${url}/v1/agents/shop/config`)).json()) as any).appearance, { ...looks, color: '#0b996e' }, 'the widget gets the new look');
+    for (const bad of [{ color: 'red' }, { layout: 'centered' }, { hidden_pages: ['billing'] }, { placeholder: '' }]) {
+      assert.equal((await call('PUT', '/agents/shop', { ...edited, appearance: { ...looks, ...bad } })).status, 400, JSON.stringify(bad));
+    }
     const bad = await call('PUT', '/agents/shop', { ...edited, allowed_domains: [] });
     assert.equal(bad.status, 400);
     assert.match(((await bad.json()) as { error: string }).error, /allowed_domains/);
@@ -250,34 +257,73 @@ test('sandbox API: checks the start page and walkthrough id, and knows only the 
   const TOKEN = 'b'.repeat(40);
   const started: unknown[] = [];
   // No real browser here; e2e/dashboard.spec.ts drives a real one.
-  const fake = { id: 'fake-id', state: 'recording', close: async () => {}, options: {} } as never;
+  const journey = { ...JSON.parse(demoJourney), journey_id: 'buy-shoes' };
+  const fake = {
+    id: 'fake-id', state: 'recording', close: async () => {}, options: { agentId: 'shop', journeyId: 'buy-shoes' }, passed: undefined as unknown,
+    runReplay: async (j: any) => (fake.passed = { key: replayKey(j), shots: { [stepKey(j.steps[0])]: { image: 'abc', box: null } } }, { passed: true }),
+  };
   const app = createApp({
     agents: await loadAgents(dir), llm: { baseUrl: 'http://localhost:1/v1', apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 },
-    log: () => {}, adminToken: TOKEN, startSandbox: async (o) => (started.push(o), fake),
+    log: () => {}, adminToken: TOKEN, widgetJs: 'window.w=1', startSandbox: async (o) => (started.push(o), fake as never),
   });
   await new Promise<void>((r) => app.listen(0, r));
   const url = `http://localhost:${(app.address() as AddressInfo).port}/admin/v1`;
   const post = (path: string, body: unknown) => fetch(`${url}${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) });
-  const ok = { agent_id: 'shop', journey_id: 'buy-shoes', title: 'Buy shoes', intents: ['shoes', ''], start_url: 'http://localhost:4173/' };
+  const ok = { agent_id: 'shop', journey_id: 'buy-shoes', start_url: 'http://localhost:4173/' };
+  const put = (j: unknown) => fetch(`${url}/agents/shop/journeys/buy-shoes`, { method: 'PUT', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(j) });
   try {
     const refused = await post('/sandbox', { ...ok, start_url: 'http://169.254.169.254/latest/meta-data' });
     assert.equal(refused.status, 400);
     assert.match(((await refused.json()) as { error: string }).error, /one of this agent's websites/);
     assert.equal((await post('/sandbox', { ...ok, start_url: 'file:///etc/passwd' })).status, 400);
     assert.equal((await post('/sandbox', { ...ok, journey_id: '../x' })).status, 400);
-    assert.equal((await post('/sandbox', { ...ok, title: '' })).status, 400);
     assert.equal((await post('/sandbox', { ...ok, agent_id: 'nope' })).status, 404);
     assert.equal(started.length, 0, 'nothing starts on bad input');
 
     const res = await post('/sandbox', ok);
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { id: 'fake-id', viewport: { width: 1280, height: 800 } });
-    assert.deepEqual((started[0] as { intents: string[]; allowLocal: boolean }).intents, ['shoes']);
     assert.equal((started[0] as { allowLocal: boolean }).allowLocal, false, 'never local unless the server says so');
+    assert.deepEqual((started[0] as { widget: unknown }).widget, { js: 'window.w=1', api: new URL(url).origin }, 'the widget calls this server back');
     assert.equal((await post('/sandbox/other-id/input', { type: 'click', x: 1, y: 1 })).status, 404);
     assert.equal((await post('/sandbox/fake-id/input', { type: 'click', x: 99999, y: 1 })).status, 400);
-    assert.equal((await post('/sandbox/fake-id/publish', {})).status, 409, 'no publish without a passing replay');
+    assert.equal((await put(journey)).status, 409, 'new steps need a passing replay first');
+    assert.equal((await post('/sandbox/fake-id/replay', { journey: { ...journey, journey_id: 'other' } })).status, 400, 'only this sandbox\'s walkthrough');
+    assert.equal((await post('/sandbox/fake-id/replay', { journey })).status, 200);
+    assert.equal((await put(journey)).status, 200, 'saves once the same steps replayed');
+    const shots = await (await fetch(`${url}/agents/shop/journeys/buy-shoes/screenshots`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.deepEqual(Object.values(shots as object), [{ image: 'abc', box: null }]);
+    assert.equal((await put({ ...journey, steps: [{ ...journey.steps[0], narration: 'Reworded.' }, ...journey.steps.slice(1)] })).status, 200, 'text-only edits need no replay');
+    assert.equal((await put({ ...journey, steps: journey.steps.slice(1) })).status, 409, 'removing a step changes the replay');
     assert.equal((await fetch(`${url}/sandbox`, { method: 'POST', body: JSON.stringify(ok) })).status, 401);
+  } finally {
+    app.close();
+  }
+});
+
+test('test chat: needs the token, works while the agent is off, sends history, offers walkthroughs', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'agents-'));
+  await writeAgent(dir, 'off', { enabled: false });
+  const TOKEN = 'c'.repeat(40);
+  const llmUrl = `http://localhost:${(llm.address() as AddressInfo).port}/v1`;
+  const app = createApp({ agents: await loadAgents(dir), llm: { baseUrl: llmUrl, apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 }, log: () => {}, adminToken: TOKEN });
+  await new Promise<void>((r) => app.listen(0, r));
+  const url = `http://localhost:${(app.address() as AddressInfo).port}/admin/v1/agents`;
+  const chat = (agent: string, body: unknown, token = TOKEN) => fetch(`${url}/${agent}/chat`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await chat('off', { text: 'hi' }, 'wrong')).status, 401);
+    assert.equal((await chat('nope', { text: 'hi' })).status, 404);
+    assert.equal((await chat('off', { text: '' })).status, 400);
+    assert.equal((await chat('off', { text: 'hi', history: [{ role: 'system', text: 'x' }] })).status, 400, 'only user and assistant lines');
+
+    reply = say('Hello from the off agent');
+    const history = [{ role: 'user', text: 'first' }, { role: 'assistant', text: 'answer' }];
+    assert.deepEqual(await events(await chat('off', { text: 'second', history })), [{ type: 'text', text: 'Hello from the off agent' }, { type: 'done' }]);
+    assert.deepEqual(llmRequests.at(-1).messages.slice(1).map((m: any) => m.content), ['first', 'answer', 'second']);
+
+    reply = callTool('import-contacts');
+    const offer = (await events(await chat('off', { text: 'How do I import contacts?' }))).find((e) => e.type === 'offer');
+    assert.equal(offer?.journey_id, 'import-contacts');
   } finally {
     app.close();
   }

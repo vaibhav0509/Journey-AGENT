@@ -33,6 +33,7 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 
 - `apps/dashboard` is React + Vite with no component library yet (plan decision #1). It talks only to `/admin/v1` in `apps/server/src/server.ts`; shapes in `apps/dashboard/src/api.ts` mirror `agentSettings()` and the step format.
 - Every admin write is validated on the server with the same `parseAgent()` / `parseJourney()` as files. Never trust the dashboard to validate.
+- Widget looks (`appearance` in `agents.ts`) are validated by `parseAgent()` and sent with `/config`; the widget renders every text with `textContent`.
 - `/admin/v1` is off unless `ADMIN_TOKEN` is set, and every request needs it. This is a stopgap for login (decision #9), not a replacement.
 - Saving a walkthrough always raises its version (resume safety). Keep the kill switch's in-page confirm; no browser dialogs.
 - e2e tests for the dashboard change only the `vaibhav` agent; the widget tests use `demo` in parallel.
@@ -40,7 +41,9 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 ## Remote sandbox
 
 - `apps/server/src/sandbox.ts` runs Chromium on the server for the dashboard's recorder. It reuses `Recording` and `replayJourney` from `packages/recorder`; don't fork them.
-- Never weaken its guards: top-level pages only on the agent's `allowed_domains`; every request and WebSocket checked by `netguard.ts` (no private, loopback, link-local or metadata addresses); no downloads, pop-ups or service workers; one sandbox at a time with idle and lifetime limits; publish only after a passing replay.
+- Never weaken its guards: top-level pages only on the agent's `allowed_domains`; every request and WebSocket checked by `netguard.ts` (no private, loopback, link-local or metadata addresses); no downloads, pop-ups or service workers; one sandbox at a time with idle and lifetime limits.
+- A save that changes what replay depends on (`replayKey()`: start page, step types, selectors, values) needs a passing test of exactly those steps in the sandbox; the server enforces it in `saveJourney`. Text-only edits don't.
+- Step screenshots are taken only during that test, with every form field masked (`MASK` in `sandbox.ts`). Never screenshot unmasked pages or store screenshots from anywhere else.
 - `SANDBOX_ALLOW_LOCAL=1` exists for tests and local dev only.
 
 ## Recorder

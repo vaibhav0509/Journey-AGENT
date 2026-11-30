@@ -38,7 +38,11 @@ async function find(page: Page, step: Step): Promise<{ el: ElementHandle<Element
 }
 
 /** Plays every step. Destructive steps are only located, never performed. Stops at a failed "stop" step. */
-export async function replayJourney(page: Page, journey: JourneyVersion, baseUrl: string): Promise<StepResult[]> {
+export async function replayJourney(
+  page: Page, journey: JourneyVersion, baseUrl: string,
+  /** Called once a step's element is found, before it is used (the sandbox takes screenshots here). */
+  onFound?: (step: Step, el: ElementHandle<Element>) => Promise<void>,
+): Promise<StepResult[]> {
   const results: StepResult[] = [];
   await page.goto(new URL(journey.start_url ?? '/', baseUrl).href);
   for (const step of journey.steps) {
@@ -57,6 +61,7 @@ export async function replayJourney(page: Page, journey: JourneyVersion, baseUrl
           const index = [step.selector, ...step.fallback_selectors].indexOf(found.selector);
           result.matched = index === 0 ? 'main' : `fallback ${index}`;
           if (index > 0) result.note = 'main selector no longer matches';
+          await onFound?.(step, found.el).catch(() => {}); // a missing screenshot never fails a replay
           if (step.destructive) {
             result.note = 'found; not performed (destructive)';
           } else if (step.type === 'click') {
