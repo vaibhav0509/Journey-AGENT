@@ -1,0 +1,9 @@
+.env
+**/node_modules
+**/dist
+**/drafts
+test-results
+playwright-report
+.git
+.DS_Store
+.neon

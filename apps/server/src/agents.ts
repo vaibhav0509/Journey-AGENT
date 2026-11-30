@@ -39,6 +39,8 @@ export interface Conversation {
   pages: { path: string; starters: string[]; suggestions: string[] }[];
   /** "Get started" list at the top of the chat; each item offers a walkthrough (the visitor still clicks to start it). */
   checklist: { title: string; items: { label: string; journey_id: string }[] };
+  /** Mic button and spoken replies, with the browser's own speech (Web Speech API); nothing audio reaches our server. */
+  voice: boolean;
 }
 
 /** What the agent may offer. Asking before a walkthrough starts is not a setting: it is always on (plan 5.3 Consent). */
@@ -51,7 +53,7 @@ export interface Capabilities {
   default_mode: 'guide' | 'drive';
 }
 
-export const DEFAULT_CONVERSATION: Conversation = { starters: [], suggestions: [], pages: [], checklist: { title: '', items: [] } };
+export const DEFAULT_CONVERSATION: Conversation = { starters: [], suggestions: [], pages: [], checklist: { title: '', items: [] }, voice: false };
 export const DEFAULT_CAPABILITIES: Capabilities = { off_journeys: [], this_page_only: false, default_mode: 'guide' };
 
 /** How the widget looks; sent to it with the config, so a change needs no new snippet. JSON (snake_case) shape. */
@@ -213,6 +215,7 @@ function parseConversation(raw: Record<string, any>, fail: (msg: string) => neve
   const items = checklist.items ?? [];
   if (checklist.title !== undefined && (typeof checklist.title !== 'string' || checklist.title.trim().length > 80)) fail('conversation.checklist.title must be 0 to 80 characters');
   if (!Array.isArray(items) || items.length > 8) fail('conversation.checklist.items must be up to 8 items');
+  if (raw.voice !== undefined && typeof raw.voice !== 'boolean') fail('conversation.voice must be true or false');
   return {
     starters: starters(raw.starters, 'conversation'),
     suggestions: suggestions(raw.suggestions, 'conversation'),
@@ -230,6 +233,7 @@ function parseConversation(raw: Record<string, any>, fail: (msg: string) => neve
         return { label: it.label.trim(), journey_id: it.journey_id };
       }),
     },
+    voice: raw.voice ?? false,
   };
 }
 

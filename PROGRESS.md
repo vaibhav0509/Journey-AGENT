@@ -192,6 +192,14 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] Fixed: the round buttons now share one size (56 px, orbs 58 px) with centred content, the text button keeps one line, and the dashboard picker uses equal tiles with a swatch each instead of a switch whose buttons grew with their labels.
 - [x] Tests: validation of both settings (unit); picker → preview shows the lightning orb wiggling and the robot (e2e). Totals: 46 unit (+5 with a database), 25 e2e. Widget 27.1 → 30.4 KB.
 
+### Voice, option A: browser speech (2026-11-30, not in the plan; asked for, option B later)
+
+- [x] New `conversation.voice` (default off, validated by `parseAgent()`), a checkbox on the Conversation tab, sent with `/config`.
+- [x] Widget: a mic button next to Send where the browser has speech recognition (Chrome, Edge, Safari; hidden in Firefox). Words fill the box as they are heard and are sent when the visitor stops; a blocked mic gets a message in the chat. A speaker toggle in the header reads replies aloud with `speechSynthesis` (all browsers), citation marks left out. Off until the visitor turns it on or speaks a question; remembered for the tab; speech stops when the chat closes or the mic starts. Text still goes in only through `textContent` / `value`; walkthroughs still start only on a click.
+- [x] Tests: setting reaches `/config`, a non-boolean is refused (unit); faked recognition and speech: spoken question sent, reply read once, nothing read after the toggle goes off, no buttons when voice is off (e2e). Totals: 46 unit (+5 with a database), 26 e2e. Widget 30.4 → 33.3 KB.
+- [x] Author's mark (asked for 2026-11-30): "made by vaibhav0509" in the chat window's bottom corner, transparent until selected and hidden from screen readers, plus a `/*! … */` banner at the top of `widget.js` that minifiers keep. Proves a copy came from here; it doesn't report anything by itself.
+- [ ] Option B (later): natural voices and every browser through the provider's `/audio/transcriptions` and `/audio/speech` (OpenRouter has both); needs a public audio endpoint with its own origin check, rate limit and size limit, and counts toward the token budget.
+
 ## Demo on vaibhav0509.com: what's left
 
 1. **Record your own walkthroughs** with `npm run record` (needs you at the keyboard; I can't drive the headed browser for you).

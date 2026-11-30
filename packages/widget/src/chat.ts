@@ -1,5 +1,5 @@
 // Chat panel: talks to the public API (plan 5.2) and turns offers into walkthroughs only on the visitor's click.
-import { button, h, type Ui } from './ui.ts';
+import { button, h, icon, type Ui } from './ui.ts';
 
 export interface ChatOptions {
   api: string;
@@ -21,6 +21,7 @@ export interface Conversation {
   suggestions: string[];
   pages: { path: string; starters: string[]; suggestions: string[] }[];
   checklist: { title: string; items: { label: string; journey_id: string }[] };
+  voice?: boolean;
 }
 
 /** The text parts of the agent's appearance settings (apps/server/src/agents.ts Appearance). */
@@ -39,6 +40,22 @@ export interface Look {
 const GREETED_KEY = 'journey-agent-greeted';
 const DONE_KEY = 'journey-agent:done:';
 const TOKEN_KEY = 'journey-agent:chat:';
+const SPEAK_KEY = 'journey-agent:speak';
+const MIC = 'M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z';
+const SPEAKER = 'M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05A4.47 4.47 0 0 0 16.5 12zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06A9 9 0 0 0 14 3.23z';
+
+/** The browser's speech recognition (Chrome, Edge, Safari; not Firefox). Only what the widget uses. */
+interface Recognizer {
+  lang: string;
+  interimResults: boolean;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+type RecognizerClass = new () => Recognizer;
+const lang = () => document.documentElement.lang || navigator.language;
 
 /** Starters and suggestions for this page: the first matching page entry, else the defaults. */
 export function forPage(c: Conversation, path: string) {
@@ -80,6 +97,9 @@ export class Chat {
   private started = false;
   private suggestionRow: HTMLElement | null = null;
   private greeting: HTMLElement | null = null;
+  private speaker: HTMLButtonElement | null = null;
+  private mic: HTMLButtonElement | null = null;
+  private recognizer: Recognizer | null = null;
 
   constructor(ui: Ui, options: ChatOptions) {
     this.options = options;
@@ -93,6 +113,21 @@ export class Chat {
     this.log.setAttribute('aria-live', 'polite');
     this.sendButton = h('button', { type: 'submit', className: 'primary', textContent: 'Send' });
     const form = h('form', {}, this.input, this.sendButton);
+    // Voice uses only the browser's own speech; each part shows only where the browser has it.
+    const voice = options.conversation?.voice === true;
+    const w = window as unknown as { SpeechRecognition?: RecognizerClass; webkitSpeechRecognition?: RecognizerClass };
+    const Recognition = voice ? (w.SpeechRecognition ?? w.webkitSpeechRecognition) : undefined;
+    if (Recognition) {
+      this.mic = h('button', { type: 'button', className: 'voice mic', onclick: () => this.listen(Recognition) }, icon(MIC));
+      this.mic.setAttribute('aria-label', 'Speak your question');
+      this.mic.setAttribute('aria-pressed', 'false');
+      form.insertBefore(this.mic, this.sendButton);
+    }
+    if (voice && 'speechSynthesis' in window) {
+      this.speaker = h('button', { type: 'button', className: 'voice', onclick: () => this.setSpeak(this.speaker!.getAttribute('aria-pressed') !== 'true') }, icon(SPEAKER));
+      this.speaker.setAttribute('aria-label', 'Read replies aloud');
+      this.setSpeak(stored(SPEAK_KEY) === '1');
+    }
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       void this.send();
@@ -100,11 +135,15 @@ export class Chat {
     this.panel = h('section', { className: 'panel', hidden: true },
       h('header', {},
         h('div', {}, h('span', { textContent: look?.title || options.title }), ...(look?.subtitle ? [h('p', { className: 'sub', textContent: look.subtitle })] : [])),
-        button('Close', () => this.toggle(false))),
+        h('div', { className: 'tools' }, ...(this.speaker ? [this.speaker] : []), button('Close', () => this.toggle(false)))),
       this.log,
       form,
     );
     if (look?.footer) this.panel.append(h('p', { className: 'foot', textContent: look.footer }));
+    // Author's mark: invisible until selected, so a copy of the widget can be recognised.
+    const mark = h('span', { className: 'mark', textContent: 'made by vaibhav0509' });
+    mark.setAttribute('aria-hidden', 'true');
+    this.panel.append(mark);
     this.panel.setAttribute('aria-label', options.title);
     const kind = look?.launcher ?? 'icon';
     const orb = ['orb', 'flame', 'storm', 'nebula'].includes(kind);
@@ -149,6 +188,58 @@ export class Chat {
     if (open && this.greeting) (this.greeting.remove(), (this.greeting = null), markSeen()); // it sits where the chat opens
     if (open && !this.started) this.start();
     if (open) this.input.focus();
+    else (this.recognizer?.stop(), this.speaker && speechSynthesis.cancel());
+  }
+
+  /** Off by default: reading aloud starts only when the visitor turns it on or asks by voice. Remembered for this tab. */
+  private setSpeak(on: boolean) {
+    if (!this.speaker) return;
+    this.speaker.setAttribute('aria-pressed', String(on));
+    if (!on) speechSynthesis.cancel();
+    try {
+      sessionStorage.setItem(SPEAK_KEY, on ? '1' : '0');
+    } catch {
+      // storage blocked: it just starts off again on the next page
+    }
+  }
+
+  /** Mic: the words fill the input as they are heard and are sent when the visitor stops; a second click stops early. */
+  private listen(Recognition: RecognizerClass) {
+    if (this.recognizer) return this.recognizer.stop();
+    if (this.busy) return;
+    if (this.speaker) speechSynthesis.cancel(); // don't transcribe our own reply
+    const r = new Recognition();
+    let heard = '';
+    r.lang = lang();
+    r.interimResults = true;
+    r.onresult = (e) => {
+      const result = e.results[e.results.length - 1];
+      this.input.value = result[0].transcript;
+      if (result.isFinal) heard = result[0].transcript;
+    };
+    r.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') this.bubble('bot', 'The microphone is blocked. Allow it for this site in your browser, or type your question.');
+    };
+    r.onend = () => {
+      this.recognizer = null;
+      this.mic!.setAttribute('aria-pressed', 'false');
+      if (!heard.trim()) return;
+      this.setSpeak(true); // a spoken question gets a spoken answer
+      void this.send();
+    };
+    this.recognizer = r;
+    this.mic!.setAttribute('aria-pressed', 'true');
+    r.start();
+  }
+
+  /** Reads a reply with the browser's voice; citation marks like [1] are left out. */
+  private say(text: string) {
+    const words = text.replace(/\s*\[\d+\]/g, '').trim();
+    if (this.speaker?.getAttribute('aria-pressed') !== 'true' || !words) return;
+    speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(words);
+    utterance.lang = lang();
+    speechSynthesis.speak(utterance);
   }
 
   /** First open: checklist, the author's opening messages and suggested questions. */
@@ -242,6 +333,7 @@ export class Chat {
         else if (event.type === 'sources') this.log.append(sourceList(event.sources));
         this.log.scrollTop = this.log.scrollHeight;
       }
+      this.say(reply.textContent ?? '');
     } catch {
       stopWaiting();
       reply.textContent = FAILED_TEXT;

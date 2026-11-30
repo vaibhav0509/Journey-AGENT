@@ -62,6 +62,12 @@ test('design: the preview shows the real widget, and a saved look reaches the wi
   await expect(preview.getByText('Looking that up…')).toBeVisible();
   await page.getByRole('button', { name: 'Energy orb' }).click();
   await expect(preview.locator('journey-agent-root .launcher.orb')).toHaveCount(1); // hidden while the side panel is open
+  await page.getByRole('button', { name: 'Lightning orb' }).click();
+  await page.getByRole('button', { name: 'Wiggle' }).click();
+  await expect(preview.locator('journey-agent-root .launcher.orb.storm.m-wiggle')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Robot' }).click();
+  await expect(preview.locator('journey-agent-root .launcher.bot .face i')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Still' }).click();
   await page.getByRole('button', { name: 'Round icon' }).click();
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText('Saved. It’s live now.')).toBeVisible();
@@ -100,6 +106,33 @@ test('conversation and capabilities: saved settings reach the widget config, the
   await page.request.put('http://localhost:8787/admin/v1/agents/vaibhav', {
         data: { ...detail, conversation: { starters: [], suggestions: [], pages: [], checklist: { title: '', items: [] } }, capabilities: { off_journeys: [], this_page_only: false, default_mode: 'guide' } },
   });
+});
+
+test('knowledge: add pasted text and a file, the test chat cites it, delete it', async ({ page }) => {
+  await page.getByRole('tab', { name: 'Knowledge' }).click();
+  const title = `Refund policy ${Date.now()}`;
+  await page.getByLabel('Title').fill(title);
+  await page.getByLabel('Text').fill('Refunds take five working days after the parcel arrives back.');
+  await page.getByRole('button', { name: 'Add to knowledge' }).click();
+  await expect(page.getByRole('status')).toContainText(`Added “${title}” as 1 passage.`);
+  await page.getByRole('button', { name: 'File', exact: true }).click();
+  await page.getByLabel('File').setInputFiles({ name: 'prices.md', mimeType: 'text/markdown', buffer: Buffer.from('# Prices\n\nEvery plan costs ten euros a month.') });
+  await page.getByRole('button', { name: 'Add to knowledge' }).click();
+  await expect(page.getByRole('list', { name: 'Sources' }).getByText('prices.md')).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Test chat' }).click();
+  await page.getByLabel('Message').fill('When are refunds paid after the parcel arrives?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.locator('.bubble.assistant').first()).toContainText('From the knowledge base');
+  await expect(page.locator('.bubble.assistant .sources').first()).toContainText(title);
+
+  // Put it back for the other tests.
+  await page.getByRole('tab', { name: 'Knowledge' }).click();
+  for (const name of [title, 'prices.md']) {
+    await page.getByRole('button', { name: `Delete ${name}` }).click();
+    await page.getByRole('button', { name: 'Delete for good' }).click();
+  }
+  await expect(page.getByText('Nothing yet.')).toBeVisible();
 });
 
 test('monitor: a visitor’s chat shows with its transcript and walkthrough progress', async ({ page, browser }) => {

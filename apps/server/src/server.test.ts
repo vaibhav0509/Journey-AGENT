@@ -288,6 +288,7 @@ test('admin API: off without login, needs a session, agents belong to one worksp
     const conversation = {
       starters: ['Hi!'], suggestions: ['How do I import?'], pages: [{ path: '/import/*', starters: ['Importing?'], suggestions: [] }],
       checklist: { title: 'Get started', items: [{ label: 'Import contacts', journey_id: 'import-contacts' }, { label: 'Gone', journey_id: 'deleted' }] },
+      voice: true,
     };
     const capabilities = { off_journeys: ['import-contacts'], this_page_only: true, default_mode: 'drive' };
     assert.equal((await call('PUT', '/agents/shop', { ...edited, conversation, capabilities })).status, 200);
@@ -295,10 +296,12 @@ test('admin API: off without login, needs a session, agents belong to one worksp
     assert.deepEqual(config.conversation.checklist.items, [conversation.checklist.items[0]], 'items of deleted walkthroughs are left out');
     assert.deepEqual(config.conversation.pages, conversation.pages);
     assert.equal(config.default_mode, 'drive');
+    assert.equal(config.conversation.voice, true);
     assert.equal(config.off_journeys, undefined, 'the widget gets only what it shows');
     for (const bad of [
       { conversation: { starters: ['a', 'b', 'c', 'd'] } }, { conversation: { suggestions: [''] } }, { conversation: { pages: [{ path: 'import' }] } },
       { conversation: { checklist: { items: [{ label: 'x' }] } } }, { capabilities: { default_mode: 'auto' } }, { capabilities: { this_page_only: 'yes' } },
+      { conversation: { voice: 'yes' } },
     ]) {
       assert.equal((await call('PUT', '/agents/shop', { ...edited, ...bad })).status, 400, JSON.stringify(bad));
     }

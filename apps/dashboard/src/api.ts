@@ -32,6 +32,7 @@ export interface Conversation {
   suggestions: string[];
   pages: { path: string; starters: string[]; suggestions: string[] }[];
   checklist: { title: string; items: { label: string; journey_id: string }[] };
+  voice: boolean;
 }
 
 /** What the agent may offer (apps/server/src/agents.ts Capabilities). */

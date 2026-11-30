@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --format=iife --minify --target=es2020 --outfile=dist/widget.js"
+    "build": "esbuild src/index.ts --bundle --format=iife --minify --target=es2020 --outfile=dist/widget.js --banner:js='/*! Journey Agent · made by vaibhav0509 */'"
   },
   "dependencies": {
     "@journey-agent/step-format": "*"

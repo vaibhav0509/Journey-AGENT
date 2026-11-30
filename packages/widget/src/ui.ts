@@ -85,6 +85,7 @@ const CSS = `
 .dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}
 @keyframes jab{0%,80%,100%{opacity:.3}40%{opacity:1}}
 .foot{font-size:11px;color:#5b6372;text-align:center;padding:0 8px 8px}
+.mark{position:absolute;right:10px;bottom:0;font-size:9px;line-height:1.2;color:transparent;user-select:text;-webkit-user-select:text}.mark::selection{color:#5b6372;background:#d9dde5}
 .title{font-weight:600}
 .meta{font-size:12px;color:#5b6372}
 [hidden]{display:none!important}
@@ -94,8 +95,12 @@ ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
 button{cursor:pointer;border:1px solid #d9dde5;background:#fff;color:#161a22;border-radius:6px;padding:5px 10px;font-weight:500}
 button.primary{background:var(--a,#3346d3);border-color:var(--a,#3346d3);color:#fff}
 button:focus-visible{outline:2px solid var(--a,#3346d3);outline-offset:2px}
+.tools{display:flex;gap:6px;align-items:center}
+.voice{display:grid;place-items:center;width:34px;min-height:32px;padding:0;flex:none}.voice svg{width:18px;height:18px;fill:currentColor}
+.voice[aria-pressed=true]{background:var(--a,#3346d3);border-color:var(--a,#3346d3);color:#fff}
+.mic[aria-pressed=true]{animation:ja-pulse 1.2s ease-in-out infinite}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.cursor{transition:none}.dots i{animation:none}.launcher,.launcher *,.launcher :before,.launcher :after{animation:none!important}.dots i{opacity:.7}}
+@media (prefers-reduced-motion:reduce){.cursor{transition:none}.dots i{animation:none}.mic{animation:none!important}.launcher,.launcher *,.launcher :before,.launcher :after{animation:none!important}.dots i{opacity:.7}}
 `;
 
 /** Builds an element; strings become text nodes, so nothing is ever parsed as HTML. */
@@ -107,6 +112,18 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<
 
 export const button = (label: string, onclick: () => void, primary = false) =>
   h('button', { type: 'button', textContent: label, className: primary ? 'primary' : '', onclick });
+
+/** A fixed icon (path data from our own code, never page or LLM text) for a button that has an aria-label. */
+export function icon(d: string) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', d);
+  svg.append(path);
+  return svg;
+}
 
 /** Everything the visitor sees, drawn in a Shadow DOM so host CSS and ours stay apart. */
 export class Ui {

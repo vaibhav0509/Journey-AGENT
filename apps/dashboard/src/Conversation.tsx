@@ -70,6 +70,12 @@ export function ConversationForm({ draft, journeys, onChange }: { draft: AgentSe
           <button className="ghost" disabled={!journeys.length || items.length >= 8} onClick={() => setItems([...items, { label: journeys[0].title, journey_id: journeys[0].journey_id }])}>Add an item</button>
           <p className="hint">{journeys.length ? 'Up to 8. Shown at the top of the chat; each item offers its walkthrough. Ticks are kept in the visitor’s browser only.' : 'Record a walkthrough first.'}</p>
         </fieldset>
+
+        <label className="check">
+          <input type="checkbox" checked={c.voice} onChange={(e) => set({ voice: e.target.checked })} />
+          <span>Voice: visitors can speak their question and hear the reply</span>
+        </label>
+        <p className="hint">Uses the visitor’s browser speech, at no cost. The mic shows in Chrome, Edge and Safari (not Firefox); reading aloud works everywhere and stays off until the visitor turns it on or speaks.</p>
       </div>
       <Preview draft={draft} />
     </div>
