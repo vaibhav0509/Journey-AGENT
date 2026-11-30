@@ -62,6 +62,10 @@ test('design: the preview shows the real widget, and a saved look reaches the wi
   await page.getByText('Side panel, left').click();
   await page.getByLabel('Greeting bubble').fill('Need a hand?');
   await expect(preview.getByText('Need a hand?')).toBeVisible();
+  await page.getByLabel('Subtitle').fill('Usually replies in seconds');
+  await page.getByLabel('Waiting messages').fill('Looking that up…');
+  await expect(preview.getByText('Usually replies in seconds')).toBeVisible();
+  await expect(preview.getByText('Looking that up…')).toBeVisible();
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText('Saved. It’s live now.')).toBeVisible();
   const look = (await (await request.get('http://localhost:8787/v1/agents/vaibhav/config')).json()).appearance;
@@ -69,8 +73,57 @@ test('design: the preview shows the real widget, and a saved look reaches the wi
   // Put it back for the other tests.
   await page.getByText('Window, right').click();
   await page.getByLabel('Greeting bubble').fill('');
+  await page.getByLabel('Subtitle').fill('');
+  await page.getByLabel('Waiting messages').fill('');
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText('Saved. It’s live now.')).toBeVisible();
+});
+
+test('conversation and capabilities: saved settings reach the widget config, the preview shows them', async ({ page, request }) => {
+  await page.getByRole('tab', { name: 'Conversation' }).click();
+  await page.getByLabel('Opening messages', { exact: true }).fill('Hi, I’m Vaibhav’s assistant.');
+  await page.getByLabel('Suggested questions', { exact: true }).fill('How can I contact you?\nWhat do you work on?');
+  await page.getByRole('button', { name: 'Add an item' }).click();
+  const preview = page.frameLocator('iframe[title="Widget preview"]');
+  await expect(preview.getByText('Hi, I’m Vaibhav’s assistant.')).toBeVisible();
+  await expect(preview.getByRole('button', { name: 'What do you work on?' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Capabilities' }).click();
+  await page.getByLabel('How to contact Vaibhav').uncheck();
+  await page.getByRole('button', { name: 'Do it for me' }).click();
+  await expect(page.getByLabel('Ask before starting a walkthrough')).toBeDisabled();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Saved. It’s live now.')).toBeVisible();
+  const config = await (await request.get('http://localhost:8787/v1/agents/vaibhav/config')).json();
+  expect(config.conversation.suggestions).toEqual(['How can I contact you?', 'What do you work on?']);
+  expect(config.conversation.checklist.items).toHaveLength(1);
+  expect(config.default_mode).toBe('drive');
+  const detail = await (await request.get('http://localhost:8787/admin/v1/agents/vaibhav', { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+  expect(detail.capabilities.off_journeys).toEqual(['contact']);
+  // Put it back for the other tests.
+  await request.put('http://localhost:8787/admin/v1/agents/vaibhav', {
+    headers: { authorization: `Bearer ${TOKEN}` },
+    data: { ...detail, conversation: { starters: [], suggestions: [], pages: [], checklist: { title: '', items: [] } }, capabilities: { off_journeys: [], this_page_only: false, default_mode: 'guide' } },
+  });
+});
+
+test('monitor: a visitor’s chat shows with its transcript and walkthrough progress', async ({ page, browser }) => {
+  // A visitor on the demo site (the demo agent, read only here).
+  const visitor = await browser.newPage();
+  await visitor.goto('http://localhost:4173/');
+  await visitor.getByRole('button', { name: 'Open Demo shop helper' }).click();
+  const question = `How do I import contacts? ${Date.now()}`;
+  await visitor.getByRole('textbox', { name: 'Ask a question' }).fill(question);
+  await visitor.getByRole('button', { name: 'Send' }).click();
+
+  await visitor.locator('journey-agent-root .panel').getByRole('button', { name: 'Show me' }).click();
+  await expect(visitor.locator('journey-agent-root .card').getByText('Step 1 of 4')).toBeVisible();
+  await visitor.close();
+
+  await page.goto(`${DASH}/agents/demo/monitor`);
+  const row = page.getByRole('row').filter({ hasText: 'In progress, 1 of 4' }).first();
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(page.getByRole('complementary', { name: 'Conversation' }).getByText(question)).toBeVisible();
 });
 
 test('record, test and save a walkthrough in the sandbox browser, with screenshots', async ({ page, browser, request }) => {

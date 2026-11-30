@@ -130,7 +130,31 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] Widget: accent colour via a CSS variable; styles through a constructed stylesheet (works on sites whose CSP blocks inline styles; `<style>` fallback). Size 18.2 → 20.7 KB.
 - [x] Design tab with a live preview: `preview.html` runs the real widget with `data-preview`, which only draws a sample chat from settings posted by the parent page (no network). Dashboard CSP is now `frame-ancestors 'self'` for that frame.
 - [x] Tests: appearance validation and config (unit), hidden pages (unit), Design tab preview + save reaching `/config` (e2e). Totals: 34 unit (+3 with a database), 18 e2e.
-- [ ] Not done from the Karumi screens: centered layout, orb/card launchers, logo upload, waiting phrases, voice, gradient colours, movable launcher, height.
+- [ ] Not done from the Karumi screens: centered layout, orb/card launchers, logo upload, voice, gradient colours, movable launcher, height. (Waiting phrases, title and subtitle: Slice 15.)
+
+### Slice 13: suggest walkthroughs (not in the plan; asked for on 2026-11-30, after the Karumi Conversation and Capabilities screens)
+
+- [x] Per-agent `conversation`: opening messages (up to 3), suggested questions as buttons (up to 6), other messages per page (first matching path wins), and a get-started checklist (up to 8 items, each linked to a walkthrough). Validated in `parseAgent()`, sent with `/config`; checklist items of deleted walkthroughs are left out there.
+- [x] Per-agent `capabilities`: walkthroughs switched off (kept, never offered by the chat), "only walkthroughs that start on the visitor's page" (the widget sends `location.pathname` with each message; `offerable()` filters before candidates are picked), and which offer button leads ("Show me" or "Do it for me").
+- [x] Safety kept: a checklist item or suggestion only shows the usual offer card; "Do it for me" as the default only moves that button first, and it still needs the visitor's click (plan 5.3 Consent and Drive mode). "Ask before starting" is shown in the dashboard as always on, not as a setting.
+- [x] Checklist ticks: the player reports finished walkthroughs; ticks live in the visitor's `localStorage` only.
+- [x] Dashboard: Conversation tab (with the live preview) and Capabilities tab.
+- [x] Tests: validation, `/config`, `offerable()` (unit); widget `forPage` (unit); starters, suggestion click, drive-first offer, checklist offer and tick (e2e, `/config` rewritten in the test); dashboard save reaching `/config` (e2e).
+
+### Slice 14: Monitor (plan Phase 3 step telemetry, without a separate `/events` service)
+
+- [x] `POST /v1/chat/event` `{journey_id, status, step}` with the chat's bearer token: same origin check as messages, own per-IP and per-chat limits, 1 KB body, the walkthrough must be one of the agent's and the step in range. Statuses: started, step, done, stopped, failed.
+- [x] The widget keeps the chat token in `sessionStorage` (per tab), so progress on later pages still reaches the chat; it reports only for visitors who chatted. Sent with `keepalive` so a step that navigates doesn't cancel it.
+- [x] Chats get a public id (`004_monitor.sql`, with `created_at` and `progress`), so the dashboard never sees session tokens. Kept 30 days (was 1 day after expiry).
+- [x] Monitor tab: newest 100 chats with start time, active or ended, message count, walkthroughs offered and how far each got; click a row for the transcript.
+- [x] Fixed on the way: page loads (`/config`, journeys) shared the per-IP counter with chat messages, so a visitor who loaded many pages could be refused a chat. Reads now have their own counter.
+- [x] Tests: event endpoint (unit), store listing and progress on memory and on a throwaway Neon branch (since deleted, migration 004 ran on a copy of production), Monitor e2e (a visitor chats and starts a walkthrough on the demo site; the row and transcript show).
+- [ ] Not done from the Karumi screen: language per chat, filters, paging, CSV export.
+
+### Slice 15: more design options
+
+- [x] Chat title and subtitle in the header; waiting messages shown in turn next to animated dots until the reply starts (dots only when empty; no animation with reduced motion).
+- [x] Tests: validation (unit), preview shows subtitle and waiting messages (e2e). Totals: 37 unit (+3 with a database), 22 e2e. Widget 20.7 → 25.1 KB.
 
 ## Demo on vaibhav0509.com: what's left
 
@@ -153,7 +177,8 @@ Recommended order:
 | Item | Why | Comes with |
 | --- | --- | --- |
 | `identify()`, `show()` host API | Nothing uses visitor identity yet | When personalisation is needed |
-| Step telemetry (`/events`) | No dashboard to show it yet | Rest of Phase 3 |
+| Telemetry for walkthroughs started without a chat (host page `startJourney()`) | Progress is attached to a chat session; there is none then | When the host API is used |
+| Per-agent model choice, quick-reply buttons, knowledge and citations (Karumi screens) | Model choice waits for the paid model; citations need Phase 6 knowledge | Phase 3 / Phase 6 |
 | `allowed_domains` for Go to URL in the widget | Widget config only carries `enabled` and `name` today | With telemetry / Phase 5 |
 | Versioned journey URLs (`/versions/{v}`) | Files have one version; the widget already pins the version it started with | Phase 1 database |
 | Draft vs published, rollback, audit log | Needs the database and dashboard | Phases 1 and 5 |
@@ -170,13 +195,14 @@ Recommended order:
 `grep -rn "shortcut:" packages apps scripts` lists them. Today:
 
 - `server/server.ts`: per-minute rate-limit windows in memory, per instance; move to the store before running more than one replica.
-- `server/store.ts`: expired sessions are deleted when a new chat starts; move to a scheduled job if traffic grows.
+- `server/store.ts`: chats are kept 30 days for Monitor and deleted when a new chat starts; make retention a setting (plan 10) and move deletion to a scheduled job if traffic grows.
+- `server/server.ts`: Monitor lists the newest 100 chats, no paging or filters.
 - `server/server.ts`: one shared `ADMIN_TOKEN` instead of login; dashboard saves go live at once (no draft/publish) and the last save wins if two tabs edit the same thing.
 - `server/store.ts`: step screenshots are base64 JPEGs in Postgres (about 100 KB each); move to object storage if walkthroughs get many steps.
 - `server/sandbox.ts`: the sandbox browser runs inside the API process, which holds the LLM key, database URL and admin token; move it to its own service with no secrets before anyone but the owner records. DNS is checked by us, then resolved again by Chromium (DNS rebinding window). No file uploads, drags, or multi-key shortcuts; pop-ups are closed.
 - `server/main.ts`: agent folders only seed new agents and walkthroughs; `npm run replay -- --publish` writes a file, which reaches a database-backed server only for a new walkthrough id.
 - `server/chat.ts`: keyword candidate matching; history = last 10 turns, no summary.
-- `widget/chat.ts`: chat session in memory; a page load starts a new chat.
+- `widget/chat.ts`: the chat token survives page loads in the tab, but the messages don't; the panel starts empty after a page load.
 - `widget/player.ts`: resume timeout fixed at 30 min; Go to URL same origin only.
 - `widget/finder.ts`: implicit ARIA roles for native elements only; no fingerprint matching.
 - `widget/index.ts`: mobile width fixed at 640 px; errors logged to the console only.
@@ -187,4 +213,5 @@ Recommended order:
 - Production model: the free OpenRouter model is fine for development; free models usually have tight rate limits, so choose a paid one before launch.
 - Plan section 8: #1 dashboard component library, #9 auth, #11 observability tools. (#3 backend: TypeScript on `node:http` so far; #6 LLM interface: OpenAI-compatible.)
 - All values the plan marks "to set": the limits in `agent.json`, size budget, retention, eval threshold, mobile width, replay frequency.
-- Widget look: authors can now set colour, layout and texts (Slice 12); add it to the plan, or trim it.
+- Widget look, conversation settings, capabilities and Monitor (Slices 12 to 15) came from the Karumi screens, not the plan; add them to the plan.
+- Chat retention: 30 days is a placeholder. Monitor shows visitors' messages to anyone with the admin token, which makes login (decision #9) more urgent.
