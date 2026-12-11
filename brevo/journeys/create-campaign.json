@@ -1,0 +1,35 @@
+{
+  "journey_id": "create-campaign",
+  "version": 1,
+  "title": "Start an email campaign",
+  "description": "Open Campaigns and pick the Email campaign type to start a new one.",
+  "intents": [
+    "create campaign",
+    "new email campaign",
+    "send a newsletter",
+    "email blast",
+    "start a campaign"
+  ],
+  "locale": "en",
+  "start_url": "https://app-staging.51b.dev/campaigns/listing",
+  "steps": [
+    {
+      "id": "create-campaign",
+      "type": "click",
+      "selector": "#create-campaign",
+      "fallback_selectors": ["role=button[name=\"Create campaign\"]"],
+      "url_pattern": "/campaigns/listing",
+      "narration": "Click Create campaign.",
+      "destructive": false
+    },
+    {
+      "id": "pick-email",
+      "type": "highlight",
+      "selector": "#emailMiniCardButton",
+      "fallback_selectors": ["text=\"Email\""],
+      "url_pattern": "/campaigns/listing",
+      "narration": "Choose Email to build a one-off email campaign. SMS and the other types sit next to it.",
+      "destructive": false
+    }
+  ]
+}

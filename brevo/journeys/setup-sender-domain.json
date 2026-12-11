@@ -1,0 +1,46 @@
+{
+  "journey_id": "setup-sender-domain",
+  "version": 1,
+  "title": "Set up a sender and a domain",
+  "description": "Find where to add a sender, then where to add and authenticate a domain.",
+  "intents": [
+    "add sender",
+    "sender email",
+    "authenticate domain",
+    "add domain",
+    "dkim",
+    "spf",
+    "from address"
+  ],
+  "locale": "en",
+  "start_url": "https://app-staging.51b.dev/senders/list",
+  "steps": [
+    {
+      "id": "add-sender",
+      "type": "highlight",
+      "selector": "role=button[name=\"Add sender\"]",
+      "fallback_selectors": ["text=\"Add sender\""],
+      "url_pattern": "/senders/list",
+      "narration": "Add sender is where you create the From address your emails use.",
+      "destructive": false
+    },
+    {
+      "id": "domains-tab",
+      "type": "click",
+      "selector": "#tab-domain",
+      "fallback_selectors": ["role=button[name=\"Domains\"]"],
+      "url_pattern": "/senders/list",
+      "narration": "Open the Domains tab to authenticate the domain you send from.",
+      "destructive": false
+    },
+    {
+      "id": "add-domain",
+      "type": "highlight",
+      "selector": "role=button[name=\"Add a domain\"]",
+      "fallback_selectors": ["text=\"Add a domain\""],
+      "url_pattern": "/senders/domain/list",
+      "narration": "Add a domain here, then follow the DNS steps to authenticate it.",
+      "destructive": false
+    }
+  ]
+}

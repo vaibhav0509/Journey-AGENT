@@ -1,0 +1,70 @@
+{
+  "journey_id": "import-contacts",
+  "version": 1,
+  "title": "Import contacts from a CSV file",
+  "description": "Start an import from the Contacts page and reach the file upload step.",
+  "intents": [
+    "import contacts",
+    "upload csv",
+    "add contacts from a file",
+    "bulk add contacts",
+    "xlsx",
+    "spreadsheet"
+  ],
+  "locale": "en",
+  "start_url": "https://app-staging.51b.dev/contact/list",
+  "steps": [
+    {
+      "id": "open-import",
+      "type": "click",
+      "selector": "role=button[name=\"Import contacts\"]",
+      "fallback_selectors": ["text=\"Import contacts\""],
+      "url_pattern": "/contact/list",
+      "narration": "Click Import contacts to open the import hub.",
+      "destructive": false
+    },
+    {
+      "id": "pick-contacts",
+      "type": "highlight",
+      "selector": "[data-testid=card_contacts]",
+      "url_pattern": "/contact/list",
+      "narration": "Contacts is already selected. Choose Companies, Deals or Notes here if you need those instead.",
+      "destructive": false
+    },
+    {
+      "id": "continue",
+      "type": "click",
+      "selector": "[data-testid=importHub_continue]",
+      "fallback_selectors": ["role=button[name=\"Continue\"]"],
+      "url_pattern": "/contact/list",
+      "narration": "Click Continue.",
+      "destructive": false
+    },
+    {
+      "id": "import-from-file",
+      "type": "click",
+      "selector": "#contImp__import-options__option-card--file-upload",
+      "fallback_selectors": ["text=\"Import from a file\""],
+      "url_pattern": "/contact/import/options",
+      "narration": "Choose Import from a file for a CSV, XLSX or TXT file.",
+      "destructive": false
+    },
+    {
+      "id": "example-file",
+      "type": "highlight",
+      "selector": "#contImp__start-csv__help-link",
+      "fallback_selectors": ["text=\"Download example file (.csv)\""],
+      "url_pattern": "/contact/import/upload",
+      "narration": "Not sure how to format your file? Download the example CSV first.",
+      "destructive": false
+    },
+    {
+      "id": "upload-file",
+      "type": "highlight",
+      "selector": "#contImp__start-csv__drop-zone",
+      "url_pattern": "/contact/import/upload",
+      "narration": "Drop your file here or click to pick it. You choose the file yourself.",
+      "destructive": false
+    }
+  ]
+}
