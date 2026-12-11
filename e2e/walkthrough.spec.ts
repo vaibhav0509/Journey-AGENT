@@ -85,3 +85,19 @@ test('started from another page, it first goes to the start page, then plays', a
   await expect(page).not.toHaveURL(/contacts\.html/);
   await expect(text(page, 'Step 1 of 4')).toBeVisible();
 });
+
+test('an old "Do it for me" session comes back as guide mode and does not click by itself', async ({ page }) => {
+  await page.getByRole('button', { name: 'Show me' }).click();
+  await expect(text(page, 'Step 1 of 4')).toBeVisible();
+  // Pretend the visitor pressed "Do it for me" a minute ago, then left.
+  await page.evaluate(() => {
+    const p = JSON.parse(sessionStorage.getItem('journey-agent:progress')!);
+    sessionStorage.setItem('journey-agent:progress', JSON.stringify({ ...p, mode: 'drive', at: Date.now() - 60_000 }));
+  });
+  await page.reload();
+
+  await expect(text(page, 'Step 1 of 4')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Do it for me' })).toBeVisible(); // guide mode offers it again
+  await page.waitForTimeout(1500); // drive mode would have clicked Contacts by now
+  await expect(page).not.toHaveURL(/contacts\.html/);
+});

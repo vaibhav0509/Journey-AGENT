@@ -4,6 +4,7 @@ import type { Mode, Ui } from './ui.ts';
 
 const PROGRESS_KEY = 'journey-agent:progress';
 const RESUME_TTL_MS = 30 * 60_000; // shortcut: plan leaves the inactivity timeout "to set"; move to agent config with the backend
+const DRIVE_RESUME_MS = 15_000; // shortcut: a page that loads slower than this drops back to guide mode; tune with real sites
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 type Outcome = 'next' | 'stop' | Mode;
@@ -47,7 +48,9 @@ export function loadProgress(): Progress | null {
     if (!p || typeof p.at !== 'number' || Date.now() - p.at > RESUME_TTL_MS) return null;
     const journey = parseJourney(p.journey);
     if (!Number.isInteger(p.index) || p.index < 0 || p.index >= journey.steps.length) return null;
-    return { journey, index: p.index, mode: p.mode === 'drive' ? 'drive' : 'guide' };
+    // "Do it for me" only carries over a page load that follows its own click (plan 5.3 Drive mode); an older save comes back as guide.
+    const fresh = Date.now() - p.at <= DRIVE_RESUME_MS;
+    return { journey, index: p.index, mode: p.mode === 'drive' && fresh ? 'drive' : 'guide' };
   } catch {
     clearProgress();
     return null;
