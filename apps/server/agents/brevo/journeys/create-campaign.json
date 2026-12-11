@@ -1,6 +1,6 @@
 {
   "journey_id": "create-campaign",
-  "version": 3,
+  "version": 4,
   "title": "Create an email campaign",
   "description": "From the home page, open Marketing, choose Email and name your campaign. You create it yourself.",
   "intents": [
@@ -68,5 +68,6 @@
     }
   ],
   "locale": "en",
-  "start_url": "https://app-staging.51b.dev/"
+  "start_url": "https://app-staging.51b.dev/",
+  "start_click": "#brevo_home"
 }

@@ -72,31 +72,48 @@ function end(ui: Ui, text: string) {
 }
 
 const HOMED_KEY = 'journey-agent:homed';
+const START_WAIT_MS = 8000;
 
 /**
- * A walkthrough started from the wrong page would not find its first step. If the first step's page isn't this one,
- * go to start_url once (same origin only, plan 5.3 Go to URL); the saved progress resumes it there after the page load.
- * The one-time flag stops a loop when the site redirects start_url somewhere else.
+ * A walkthrough started from the wrong page would not find its first step. If the first step's page isn't this one, the
+ * widget gets to the journey's start page first: it clicks `start_click` (say the sidebar's Home) like the visitor would,
+ * or loads the start page's path when there is none or it isn't found. Same origin only (plan 5.3 Go to URL), whatever
+ * host start_url names. A page load resumes from the saved progress. The one-time flag stops a loop when the site
+ * redirects the start page somewhere else. Returns true when the page is being replaced.
  */
-function goToStart(journey: JourneyVersion, mode: Mode): boolean {
+async function goToStart(journey: JourneyVersion, mode: Mode): Promise<boolean> {
   const first = journey.steps[0];
   try {
-    if (!journey.start_url || !first || matchUrlPattern(first.url_pattern, location.pathname)) return (sessionStorage.removeItem(HOMED_KEY), false);
-    const target = new URL(journey.start_url, location.href);
-    if (target.origin !== location.origin || sessionStorage.getItem(HOMED_KEY) === journey.journey_id) return (sessionStorage.removeItem(HOMED_KEY), false);
+    const here = !journey.start_url || !first || matchUrlPattern(first.url_pattern, location.pathname);
+    if (here || sessionStorage.getItem(HOMED_KEY) === journey.journey_id) return (sessionStorage.removeItem(HOMED_KEY), false);
     sessionStorage.setItem(HOMED_KEY, journey.journey_id);
     save({ journey, index: 0, mode });
-    location.assign(target.href);
-    return true;
   } catch {
     return false; // storage blocked: it couldn't resume after the page load, so stay and play from here
   }
+  const target = new URL(new URL(journey.start_url!, location.href).pathname, location.origin);
+  const home = journey.start_click
+    ? await findStep(
+        { id: 'start', type: 'click', selector: journey.start_click, fallback_selectors: [], url_pattern: '*', narration: '', on_fail: 'stop', destructive: false, value_source: { kind: 'none' }, timeout_ms: 1500 },
+        new AbortController().signal,
+      )
+    : null;
+  if (home) {
+    (home.el as HTMLElement).click();
+    // A single-page app changes the route with no page load, and the walkthrough carries on here.
+    for (let waited = 0; waited < START_WAIT_MS; waited += 100) {
+      if (matchUrlPattern(first.url_pattern, location.pathname)) return (sessionStorage.removeItem(HOMED_KEY), false);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  location.assign(target.href);
+  return true;
 }
 
 /** Plays a journey from `start`. Only call after the visitor accepted the offer (plan 5.3 Consent). */
 export async function play(ui: Ui, journey: JourneyVersion, start: number, startMode: Mode): Promise<void> {
   stop();
-  if (start === 0 && goToStart(journey, startMode)) return;
+  if (start === 0 && (await goToStart(journey, startMode))) return;
   const run = new AbortController();
   current = { run, ui };
   let mode = startMode;

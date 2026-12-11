@@ -40,3 +40,9 @@ test('url patterns', () => {
   assert.ok(!matchUrlPattern('/contacts.html', '/contactsXhtml'));
   assert.ok(!matchUrlPattern('/contacts', '/contacts/42'));
 });
+
+test('start_click is an optional selector string', () => {
+  assert.equal(parseJourney(demo).start_click, undefined);
+  assert.equal(parseJourney({ ...demo, start_click: '#home' }).start_click, '#home');
+  assert.throws(() => parseJourney({ ...demo, start_click: 5 }), JourneyError);
+});

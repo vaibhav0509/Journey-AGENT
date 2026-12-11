@@ -117,3 +117,25 @@ test('an old "Do it for me" session comes back as guide mode and does not click 
   await page.waitForTimeout(1500); // drive mode would have clicked Contacts by now
   await expect(page).not.toHaveURL(/contacts\.html/);
 });
+
+test('started from another page, it clicks the start_click item (Home) before playing', async ({ page }) => {
+  await page.route('**/journeys/import-contacts', async (route) => {
+    const journey = await (await route.fetch()).json();
+    journey.start_url = new URL('/index.html', page.url()).href; // where the demo's Home link goes
+    journey.start_click = 'role=link[name="Home"]';
+    journey.steps[0].url_pattern = '/index.html';
+    await route.fulfill({ json: journey });
+  });
+  // The widget's own click is not trusted; a plain load of the start page would leave no mark.
+  await page.addInitScript(() => document.addEventListener('click', (e) => {
+    if (!e.isTrusted && (e.target as Element).closest('a')?.textContent?.trim() === 'Home') sessionStorage.setItem('homeClicked', '1');
+  }, true));
+  await page.goto('/contacts.html');
+  await page.getByRole('button', { name: 'Open Demo shop helper' }).waitFor();
+  await page.evaluate(() => (window as unknown as { JourneyAgent: { startJourney(id: string): void } }).JourneyAgent.startJourney('import-contacts'));
+  await page.getByRole('button', { name: 'Show me' }).click();
+
+  await expect(page).not.toHaveURL(/contacts\.html/);
+  await expect(text(page, 'Step 1 of 4')).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('homeClicked'))).toBe('1');
+});

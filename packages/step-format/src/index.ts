@@ -34,6 +34,8 @@ export interface JourneyVersion {
   locale: string;
   /** Page the recording started on; replay opens it first. The widget goes there first when a walkthrough is started on a page that is not its first step's page. */
   start_url?: string;
+  /** What the widget clicks to get to `start_url` when a walkthrough starts on another page (a selector, e.g. the sidebar's Home). Without it, or if it isn't found, the widget loads `start_url`'s path. */
+  start_click?: string;
   steps: Step[];
 }
 
@@ -55,6 +57,7 @@ export function parseJourney(data: unknown): JourneyVersion {
     intents: j.intents === undefined ? [] : arr(j.intents, 'intents').map((v, i) => str(v, `intents[${i}]`)),
     locale: j.locale === undefined ? 'en' : str(j.locale, 'locale'),
     ...(j.start_url === undefined ? {} : { start_url: safeUrl(j.start_url, 'start_url') }),
+    ...(j.start_click === undefined ? {} : { start_click: str(j.start_click, 'start_click') }),
     steps,
   };
 }

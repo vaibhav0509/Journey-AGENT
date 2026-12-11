@@ -1,6 +1,6 @@
 {
   "journey_id": "setup-sender-domain",
-  "version": 3,
+  "version": 4,
   "title": "Set up a sender and a domain",
   "description": "From the home page, find where to add a sender, then start adding a sending domain.",
   "intents": [
@@ -92,5 +92,6 @@
     }
   ],
   "locale": "en",
-  "start_url": "https://app-staging.51b.dev/"
+  "start_url": "https://app-staging.51b.dev/",
+  "start_click": "#brevo_home"
 }

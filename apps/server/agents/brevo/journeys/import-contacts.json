@@ -1,6 +1,6 @@
 {
   "journey_id": "import-contacts",
-  "version": 3,
+  "version": 4,
   "title": "Import contacts from a CSV file",
   "description": "From the home page, open Contacts, start an import and reach the file upload step.",
   "intents": [
@@ -85,5 +85,6 @@
     }
   ],
   "locale": "en",
-  "start_url": "https://app-staging.51b.dev/"
+  "start_url": "https://app-staging.51b.dev/",
+  "start_click": "#brevo_home"
 }
