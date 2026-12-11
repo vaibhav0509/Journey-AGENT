@@ -95,6 +95,7 @@ export class Chat {
   private token: string | null = null;
   private busy = false;
   private started = false;
+  private previewing = false; // the dashboard's preview: no walkthroughs to start
   private suggestionRow: HTMLElement | null = null;
   private greeting: HTMLElement | null = null;
   private speaker: HTMLButtonElement | null = null;
@@ -169,6 +170,7 @@ export class Chat {
 
   /** Preview in the dashboard's Design tab: a sample conversation, no network. */
   demo(name: string) {
+    this.previewing = true;
     const c = this.options.conversation;
     if (!c?.starters.length && !c?.checklist.items.length) this.bubble('bot', `Hi! I'm ${name}. Ask me anything about this site.`);
     const greeting = this.greeting;
@@ -285,11 +287,11 @@ export class Chat {
     this.log.append(box);
   }
 
-  private async pick(journeyId: string) {
-    const info = await this.options.describe?.(journeyId).catch(() => null);
-    if (!info) return void this.bubble('bot', FAILED_TEXT);
-    this.offer({ type: 'offer', journey_id: journeyId, ...info });
-    this.log.scrollTop = this.log.scrollHeight;
+  /** A click on a card is the visitor's own click on that walkthrough, so it starts (in guide mode, never driving). */
+  private pick(journeyId: string) {
+    if (this.previewing) return void this.bubble('bot', 'Preview only: here a visitor’s walkthrough would start.');
+    this.toggle(false);
+    this.options.onAccept(journeyId, 'guide');
   }
 
   private bubble(role: 'user' | 'bot', text: string) {

@@ -39,14 +39,15 @@ test('opening messages, a suggested question, and "Do it for me" leading the off
   await expect(page.locator('journey-agent-root .ring')).toHaveCount(0); // still nothing moves before a click
 });
 
-test('a checklist item offers its walkthrough; finished ones are ticked', async ({ page }) => {
+test('a checklist card starts its walkthrough in guide mode; finished ones are ticked', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Open Demo shop helper' }).click();
-  await panel(page).getByRole('button', { name: 'Import your contacts' }).click();
   await expect(panel(page).getByText('Go to Contacts, start an import, name the list and confirm.')).toBeVisible(); // the card shows its description
-  await expect(panel(page).locator('.offer').getByText('4 steps · you stay in control')).toBeVisible();
-  await panel(page).getByRole('button', { name: 'Show me' }).click();
-  await expect(page.locator('journey-agent-root .card').getByText('Step 1 of 4')).toBeVisible();
+  await panel(page).getByRole('button', { name: 'Import your contacts' }).click();
+  await expect(page.locator('journey-agent-root .card').getByText('Step 1 of 4')).toBeVisible(); // no offer card first
+  await page.waitForTimeout(1500); // the agent's default is Do it for me, but a card never drives
+  await expect(page).not.toHaveURL(/contacts\.html/);
+  await expect(page.locator('journey-agent-root .card').getByRole('button', { name: 'Do it for me' })).toBeVisible();
 
   await page.evaluate(() => localStorage.setItem('journey-agent:done:demo', '["import-contacts"]'));
   await page.reload();

@@ -105,8 +105,7 @@ const preview = guard(() => {
     ui?.host.remove();
     ui = null;
     position = data.appearance.position === 'left' ? 'left' : 'right';
-    const sample = async () => ({ title: 'Sample walkthrough', steps: 3 });
-    mount(data.name ?? 'Assistant', data.appearance, { api: '', agent: '', onAccept: () => {}, conversation: data.conversation, defaultMode: data.default_mode, describe: sample })
+    mount(data.name ?? 'Assistant', data.appearance, { api: '', agent: '', onAccept: () => {}, conversation: data.conversation, defaultMode: data.default_mode })
       .demo(data.name ?? 'Assistant');
   });
   parent.postMessage({ type: 'ja-preview-ready' }, '*'); // carries no data

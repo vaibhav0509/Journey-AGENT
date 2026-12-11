@@ -68,7 +68,7 @@ export function ConversationForm({ draft, journeys, onChange }: { draft: AgentSe
             </div>
           ))}
           <button className="ghost" disabled={!journeys.length || items.length >= 8} onClick={() => setItems([...items, { label: journeys[0].title, journey_id: journeys[0].journey_id }])}>Add an item</button>
-          <p className="hint">{journeys.length ? 'Up to 8. Shown at the top of the chat; each item offers its walkthrough. Ticks are kept in the visitor’s browser only.' : 'Record a walkthrough first.'}</p>
+          <p className="hint">{journeys.length ? 'Up to 8. Shown at the top of the chat; a click starts that walkthrough (it never does steps for them until they press Do it for me). Ticks are kept in the visitor’s browser only.' : 'Record a walkthrough first.'}</p>
         </fieldset>
 
         <label className="check">
