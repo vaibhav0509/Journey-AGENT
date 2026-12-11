@@ -68,3 +68,20 @@ test.describe('narrow screen', () => {
     await expect(text(page, /Step \d of 4/)).toHaveCount(0);
   });
 });
+
+test('started from another page, it first goes to the start page, then plays', async ({ page }) => {
+  // Give the journey a start page and make step 1 belong to it, as the Brevo journeys do.
+  await page.route('**/journeys/import-contacts', async (route) => {
+    const journey = await (await route.fetch()).json();
+    journey.start_url = new URL('/', page.url()).href;
+    journey.steps[0].url_pattern = '/';
+    await route.fulfill({ json: journey });
+  });
+  await page.goto('/contacts.html');
+  await page.getByRole('button', { name: 'Open Demo shop helper' }).waitFor(); // the widget is ready once its launcher shows
+  await page.evaluate(() => (window as unknown as { JourneyAgent: { startJourney(id: string): void } }).JourneyAgent.startJourney('import-contacts'));
+  await page.getByRole('button', { name: 'Show me' }).click();
+
+  await expect(page).not.toHaveURL(/contacts\.html/);
+  await expect(text(page, 'Step 1 of 4')).toBeVisible();
+});

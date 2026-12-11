@@ -1,6 +1,6 @@
 {
   "journey_id": "import-contacts",
-  "version": 1,
+  "version": 2,
   "title": "Import contacts from a CSV file",
   "description": "Start an import from the Contacts page and reach the file upload step.",
   "intents": [
@@ -12,13 +12,26 @@
     "spreadsheet"
   ],
   "locale": "en",
-  "start_url": "https://app-staging.51b.dev/contact/list",
+  "start_url": "https://app-staging.51b.dev/",
   "steps": [
+    {
+      "id": "open-crm",
+      "type": "click",
+      "selector": "#brevo_crm",
+      "fallback_selectors": [
+        "role=link[name=\"CRM\"]"
+      ],
+      "url_pattern": "/",
+      "narration": "Click CRM in the left menu to open your contacts.",
+      "destructive": false
+    },
     {
       "id": "open-import",
       "type": "click",
       "selector": "role=button[name=\"Import contacts\"]",
-      "fallback_selectors": ["text=\"Import contacts\""],
+      "fallback_selectors": [
+        "text=\"Import contacts\""
+      ],
       "url_pattern": "/contact/list",
       "narration": "Click Import contacts to open the import hub.",
       "destructive": false
@@ -35,7 +48,9 @@
       "id": "continue",
       "type": "click",
       "selector": "[data-testid=importHub_continue]",
-      "fallback_selectors": ["role=button[name=\"Continue\"]"],
+      "fallback_selectors": [
+        "role=button[name=\"Continue\"]"
+      ],
       "url_pattern": "/contact/list",
       "narration": "Click Continue.",
       "destructive": false
@@ -44,7 +59,9 @@
       "id": "import-from-file",
       "type": "click",
       "selector": "#contImp__import-options__option-card--file-upload",
-      "fallback_selectors": ["text=\"Import from a file\""],
+      "fallback_selectors": [
+        "text=\"Import from a file\""
+      ],
       "url_pattern": "/contact/import/options",
       "narration": "Choose Import from a file for a CSV, XLSX or TXT file.",
       "destructive": false
@@ -53,7 +70,9 @@
       "id": "example-file",
       "type": "highlight",
       "selector": "#contImp__start-csv__help-link",
-      "fallback_selectors": ["text=\"Download example file (.csv)\""],
+      "fallback_selectors": [
+        "text=\"Download example file (.csv)\""
+      ],
       "url_pattern": "/contact/import/upload",
       "narration": "Not sure how to format your file? Download the example CSV first.",
       "destructive": false

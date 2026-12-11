@@ -1,6 +1,6 @@
 {
   "journey_id": "setup-sender-domain",
-  "version": 1,
+  "version": 2,
   "title": "Set up a sender and a domain",
   "description": "Find where to add a sender, then where to add and authenticate a domain.",
   "intents": [
@@ -13,13 +13,37 @@
     "from address"
   ],
   "locale": "en",
-  "start_url": "https://app-staging.51b.dev/senders/list",
+  "start_url": "https://app-staging.51b.dev/",
   "steps": [
+    {
+      "id": "open-settings",
+      "type": "click",
+      "selector": "#settings-button",
+      "fallback_selectors": [
+        "role=link[name=\"Settings\"]"
+      ],
+      "url_pattern": "/",
+      "narration": "Click Settings at the bottom of the left menu.",
+      "destructive": false
+    },
+    {
+      "id": "open-senders",
+      "type": "click",
+      "selector": "#treeItem-sender_domain_ip",
+      "fallback_selectors": [
+        "text=\"Senders, domains, IPs\""
+      ],
+      "url_pattern": "/settings/advanced",
+      "narration": "Choose Senders, domains, IPs.",
+      "destructive": false
+    },
     {
       "id": "add-sender",
       "type": "highlight",
       "selector": "role=button[name=\"Add sender\"]",
-      "fallback_selectors": ["text=\"Add sender\""],
+      "fallback_selectors": [
+        "text=\"Add sender\""
+      ],
       "url_pattern": "/senders/list",
       "narration": "Add sender is where you create the From address your emails use.",
       "destructive": false
@@ -28,7 +52,9 @@
       "id": "domains-tab",
       "type": "click",
       "selector": "#tab-domain",
-      "fallback_selectors": ["role=button[name=\"Domains\"]"],
+      "fallback_selectors": [
+        "role=button[name=\"Domains\"]"
+      ],
       "url_pattern": "/senders/list",
       "narration": "Open the Domains tab to authenticate the domain you send from.",
       "destructive": false
@@ -37,7 +63,9 @@
       "id": "add-domain",
       "type": "highlight",
       "selector": "role=button[name=\"Add a domain\"]",
-      "fallback_selectors": ["text=\"Add a domain\""],
+      "fallback_selectors": [
+        "text=\"Add a domain\""
+      ],
       "url_pattern": "/senders/domain/list",
       "narration": "Add a domain here, then follow the DNS steps to authenticate it.",
       "destructive": false

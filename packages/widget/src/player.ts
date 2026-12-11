@@ -1,4 +1,4 @@
-import { parseJourney, type JourneyVersion, type Step } from '@journey-agent/step-format';
+import { matchUrlPattern, parseJourney, type JourneyVersion, type Step } from '@journey-agent/step-format';
 import { findStep } from './finder.ts';
 import type { Mode, Ui } from './ui.ts';
 
@@ -68,9 +68,32 @@ function end(ui: Ui, text: string) {
   ui.message(text);
 }
 
+const HOMED_KEY = 'journey-agent:homed';
+
+/**
+ * A walkthrough started from the wrong page would not find its first step. If the first step's page isn't this one,
+ * go to start_url once (same origin only, plan 5.3 Go to URL); the saved progress resumes it there after the page load.
+ * The one-time flag stops a loop when the site redirects start_url somewhere else.
+ */
+function goToStart(journey: JourneyVersion, mode: Mode): boolean {
+  const first = journey.steps[0];
+  try {
+    if (!journey.start_url || !first || matchUrlPattern(first.url_pattern, location.pathname)) return (sessionStorage.removeItem(HOMED_KEY), false);
+    const target = new URL(journey.start_url, location.href);
+    if (target.origin !== location.origin || sessionStorage.getItem(HOMED_KEY) === journey.journey_id) return (sessionStorage.removeItem(HOMED_KEY), false);
+    sessionStorage.setItem(HOMED_KEY, journey.journey_id);
+    save({ journey, index: 0, mode });
+    location.assign(target.href);
+    return true;
+  } catch {
+    return false; // storage blocked: it couldn't resume after the page load, so stay and play from here
+  }
+}
+
 /** Plays a journey from `start`. Only call after the visitor accepted the offer (plan 5.3 Consent). */
 export async function play(ui: Ui, journey: JourneyVersion, start: number, startMode: Mode): Promise<void> {
   stop();
+  if (start === 0 && goToStart(journey, startMode)) return;
   const run = new AbortController();
   current = { run, ui };
   let mode = startMode;

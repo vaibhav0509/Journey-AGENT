@@ -200,6 +200,12 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] Author's mark (asked for 2026-11-30): "made by vaibhav0509" in the chat window's bottom corner, transparent until selected and hidden from screen readers, plus a `/*! … */` banner at the top of `widget.js` that minifiers keep. Proves a copy came from here; it doesn't report anything by itself.
 - [ ] Option B (later): natural voices and every browser through the provider's `/audio/transcriptions` and `/audio/speech` (OpenRouter has both); needs a public audio endpoint with its own origin check, rate limit and size limit, and counts toward the token budget.
 
+### Brevo staging agent and start-page redirect (2026-12-11)
+
+- [x] Agent `brevo` (`apps/server/agents/brevo`), allowed on `app-staging.51b.dev` and the PoC preview host. Journeys `import-contacts`, `create-campaign`, `setup-sender-domain` all start at the home page and go through the left menu. Selectors read from the live staging pages; not yet replayed.
+- [x] Widget: a journey started on another page first goes to its `start_url` (same origin only, once, no loop), then plays from step 1. The visitor has already clicked Show me. Playwright test in `e2e/walkthrough.spec.ts`.
+- Not done: `create-campaign` stops at the Email card (the next page may create a draft); the Railway store keeps its own `allowed_domains` (file edits don't overwrite it, use the dashboard).
+
 ## Demo on vaibhav0509.com: what's left
 
 1. **Record your own walkthroughs** with `npm run record` (needs you at the keyboard; I can't drive the headed browser for you).
