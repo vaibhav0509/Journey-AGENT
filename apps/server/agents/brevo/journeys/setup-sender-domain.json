@@ -1,8 +1,8 @@
 {
   "journey_id": "setup-sender-domain",
-  "version": 2,
+  "version": 3,
   "title": "Set up a sender and a domain",
-  "description": "Find where to add a sender, then where to add and authenticate a domain.",
+  "description": "From the home page, find where to add a sender, then start adding a sending domain.",
   "intents": [
     "add sender",
     "sender email",
@@ -12,8 +12,6 @@
     "spf",
     "from address"
   ],
-  "locale": "en",
-  "start_url": "https://app-staging.51b.dev/",
   "steps": [
     {
       "id": "open-settings",
@@ -23,7 +21,7 @@
         "role=link[name=\"Settings\"]"
       ],
       "url_pattern": "/",
-      "narration": "Click Settings at the bottom of the left menu.",
+      "narration": "Open Settings at the bottom of the left menu.",
       "destructive": false
     },
     {
@@ -45,7 +43,7 @@
         "text=\"Add sender\""
       ],
       "url_pattern": "/senders/list",
-      "narration": "Add sender is where you create the From address your emails use.",
+      "narration": "Add sender is where you create the From address your emails use. Next, the domain.",
       "destructive": false
     },
     {
@@ -56,19 +54,43 @@
         "role=button[name=\"Domains\"]"
       ],
       "url_pattern": "/senders/list",
-      "narration": "Open the Domains tab to authenticate the domain you send from.",
+      "narration": "Open the Domains tab.",
       "destructive": false
     },
     {
       "id": "add-domain",
-      "type": "highlight",
+      "type": "click",
       "selector": "role=button[name=\"Add a domain\"]",
       "fallback_selectors": [
         "text=\"Add a domain\""
       ],
       "url_pattern": "/senders/domain/list",
-      "narration": "Add a domain here, then follow the DNS steps to authenticate it.",
+      "narration": "Click Add a domain.",
       "destructive": false
+    },
+    {
+      "id": "domain-name",
+      "type": "type",
+      "selector": "#addDomainFlowInput",
+      "url_pattern": "/senders/domain/add",
+      "narration": "Type the domain you send from, like send.yourcompany.com. Leave out http:// and www.",
+      "destructive": false,
+      "value_source": {
+        "kind": "ask_visitor"
+      }
+    },
+    {
+      "id": "continue-domain",
+      "type": "click",
+      "selector": "role=button[name=\"Continue\"]",
+      "fallback_selectors": [
+        "text=\"Continue\""
+      ],
+      "url_pattern": "/senders/domain/add",
+      "narration": "Click Continue. You do this one. Brevo then walks you through the subdomain, setup method and DNS records.",
+      "destructive": true
     }
-  ]
+  ],
+  "locale": "en",
+  "start_url": "https://app-staging.51b.dev/"
 }

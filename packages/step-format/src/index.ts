@@ -32,7 +32,7 @@ export interface JourneyVersion {
   description: string;
   intents: string[];
   locale: string;
-  /** Page the recording started on; replay opens it first. The widget ignores it (visitors are already on the site). */
+  /** Page the recording started on; replay opens it first. The widget goes there first when a walkthrough is started on a page that is not its first step's page. */
   start_url?: string;
   steps: Step[];
 }

@@ -1,8 +1,8 @@
 {
   "journey_id": "import-contacts",
-  "version": 2,
+  "version": 3,
   "title": "Import contacts from a CSV file",
-  "description": "Start an import from the Contacts page and reach the file upload step.",
+  "description": "From the home page, open Contacts, start an import and reach the file upload step.",
   "intents": [
     "import contacts",
     "upload csv",
@@ -11,8 +11,6 @@
     "xlsx",
     "spreadsheet"
   ],
-  "locale": "en",
-  "start_url": "https://app-staging.51b.dev/",
   "steps": [
     {
       "id": "open-crm",
@@ -22,7 +20,7 @@
         "role=link[name=\"CRM\"]"
       ],
       "url_pattern": "/",
-      "narration": "Click CRM in the left menu to open your contacts.",
+      "narration": "Open CRM in the left menu.",
       "destructive": false
     },
     {
@@ -33,7 +31,7 @@
         "text=\"Import contacts\""
       ],
       "url_pattern": "/contact/list",
-      "narration": "Click Import contacts to open the import hub.",
+      "narration": "Click Import contacts.",
       "destructive": false
     },
     {
@@ -41,7 +39,7 @@
       "type": "highlight",
       "selector": "[data-testid=card_contacts]",
       "url_pattern": "/contact/list",
-      "narration": "Contacts is already selected. Choose Companies, Deals or Notes here if you need those instead.",
+      "narration": "Contacts is already selected. Pick Companies, Deals or Notes if you want those instead.",
       "destructive": false
     },
     {
@@ -63,7 +61,7 @@
         "text=\"Import from a file\""
       ],
       "url_pattern": "/contact/import/options",
-      "narration": "Choose Import from a file for a CSV, XLSX or TXT file.",
+      "narration": "Choose Import from a file. CSV, XLSX and TXT files work.",
       "destructive": false
     },
     {
@@ -82,8 +80,10 @@
       "type": "highlight",
       "selector": "#contImp__start-csv__drop-zone",
       "url_pattern": "/contact/import/upload",
-      "narration": "Drop your file here or click to pick it. You choose the file yourself.",
+      "narration": "Drop your file here or click to choose it. You pick the file yourself, then Brevo helps you match your columns.",
       "destructive": false
     }
-  ]
+  ],
+  "locale": "en",
+  "start_url": "https://app-staging.51b.dev/"
 }

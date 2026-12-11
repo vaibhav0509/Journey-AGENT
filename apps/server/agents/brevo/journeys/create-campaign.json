@@ -1,8 +1,8 @@
 {
   "journey_id": "create-campaign",
-  "version": 2,
-  "title": "Start an email campaign",
-  "description": "Open Campaigns and pick the Email campaign type to start a new one.",
+  "version": 3,
+  "title": "Create an email campaign",
+  "description": "From the home page, open Marketing, choose Email and name your campaign. You create it yourself.",
   "intents": [
     "create campaign",
     "new email campaign",
@@ -10,8 +10,6 @@
     "email blast",
     "start a campaign"
   ],
-  "locale": "en",
-  "start_url": "https://app-staging.51b.dev/",
   "steps": [
     {
       "id": "open-marketing",
@@ -21,7 +19,7 @@
         "role=link[name=\"Marketing\"]"
       ],
       "url_pattern": "/",
-      "narration": "Click Marketing in the left menu to open your campaigns.",
+      "narration": "Open Marketing in the left menu.",
       "destructive": false
     },
     {
@@ -37,14 +35,38 @@
     },
     {
       "id": "pick-email",
-      "type": "highlight",
+      "type": "click",
       "selector": "#emailMiniCardButton",
       "fallback_selectors": [
         "text=\"Email\""
       ],
       "url_pattern": "/campaigns/listing",
-      "narration": "Choose Email to build a one-off email campaign. SMS and the other types sit next to it.",
+      "narration": "Choose Email for a one-off email campaign.",
       "destructive": false
+    },
+    {
+      "id": "name-campaign",
+      "type": "type",
+      "selector": "#campaign-setup-campaign-name-input",
+      "url_pattern": "/marketing-campaign/campaign-setup",
+      "narration": "Type a name for your campaign. Only you see it.",
+      "destructive": false,
+      "value_source": {
+        "kind": "ask_visitor"
+      }
+    },
+    {
+      "id": "create-draft",
+      "type": "click",
+      "selector": "#campaign-setup-create",
+      "fallback_selectors": [
+        "[data-testid=create-campaign]"
+      ],
+      "url_pattern": "/marketing-campaign/campaign-setup",
+      "narration": "Click Create campaign when you are ready. This creates the draft, so you do this one.",
+      "destructive": true
     }
-  ]
+  ],
+  "locale": "en",
+  "start_url": "https://app-staging.51b.dev/"
 }
