@@ -1,0 +1,94 @@
+{
+  "journey_id": "import-contacts",
+  "version": 1,
+  "title": "Import contacts from a CSV",
+  "description": "",
+  "intents": [
+    "import",
+    "csv",
+    "upload contacts"
+  ],
+  "locale": "en",
+  "start_url": "https://app-staging.51b.dev/",
+  "steps": [
+    {
+      "id": "step-1",
+      "type": "click",
+      "selector": "role=button[name=\"Sign in with Google\"]",
+      "fallback_selectors": [
+        "div:nth-of-type(1) > div > div > div:nth-of-type(2) > div:nth-of-type(2) > div:nth-of-type(2) > button:nth-of-type(1)"
+      ],
+      "url_pattern": "/",
+      "narration": "Click Sign in with Google.",
+      "on_fail": "stop",
+      "destructive": false,
+      "value_source": {
+        "kind": "none"
+      },
+      "timeout_ms": 8000
+    },
+    {
+      "id": "step-2",
+      "type": "type",
+      "selector": "#identifierId",
+      "fallback_selectors": [
+        "role=textbox[name=\"Email or phone\"]"
+      ],
+      "url_pattern": "/v3/signin/identifier",
+      "narration": "Fill in Email or phone.",
+      "on_fail": "stop",
+      "destructive": false,
+      "value_source": {
+        "kind": "ask_visitor"
+      },
+      "timeout_ms": 8000
+    },
+    {
+      "id": "step-3",
+      "type": "press",
+      "selector": "#identifierId",
+      "fallback_selectors": [
+        "role=textbox[name=\"Email or phone\"]"
+      ],
+      "url_pattern": "/v3/signin/identifier",
+      "narration": "Press Enter.",
+      "on_fail": "stop",
+      "destructive": false,
+      "value_source": {
+        "kind": "none"
+      },
+      "timeout_ms": 8000,
+      "key": "Enter"
+    },
+    {
+      "id": "step-4",
+      "type": "type",
+      "selector": "div > div > div > div > div > form > fieldset > div > input",
+      "fallback_selectors": [],
+      "url_pattern": "/login",
+      "narration": "Fill in User Email Address.",
+      "on_fail": "stop",
+      "destructive": false,
+      "value_source": {
+        "kind": "ask_visitor"
+      },
+      "timeout_ms": 8000
+    },
+    {
+      "id": "step-5",
+      "type": "click",
+      "selector": "role=button[name=\"Continue\"]",
+      "fallback_selectors": [
+        "div > div > div > div > div > form > button"
+      ],
+      "url_pattern": "/login",
+      "narration": "Click Continue.",
+      "on_fail": "stop",
+      "destructive": false,
+      "value_source": {
+        "kind": "none"
+      },
+      "timeout_ms": 8000
+    }
+  ]
+}
