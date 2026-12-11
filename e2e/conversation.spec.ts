@@ -43,6 +43,7 @@ test('a checklist item offers its walkthrough; finished ones are ticked', async 
   await page.goto('/');
   await page.getByRole('button', { name: 'Open Demo shop helper' }).click();
   await panel(page).getByRole('button', { name: 'Import your contacts' }).click();
+  await expect(panel(page).getByText('Go to Contacts, start an import, name the list and confirm.')).toBeVisible(); // the card shows its description
   await expect(panel(page).locator('.offer').getByText('4 steps · you stay in control')).toBeVisible();
   await panel(page).getByRole('button', { name: 'Show me' }).click();
   await expect(page.locator('journey-agent-root .card').getByText('Step 1 of 4')).toBeVisible();

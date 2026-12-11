@@ -87,7 +87,7 @@ All three checks must pass before you call a change done. CI (`.github/workflows
 Each is enforced in code and covered by an e2e test. Any change touching `packages/widget/src/player.ts` must keep them:
 
 1. **Consent.** `startJourney()` and (later) the LLM's `run_journey` only show an offer card. Playback starts on the visitor's click.
-2. **Drive mode** starts only on a "Do it for me" click and stops on visitor key input or Stop.
+2. **Drive mode** starts only on a "Do it for me" click, does that one step, then returns to guide mode (also across a page load); it stops on visitor key input or Stop. A saved drive session older than 15 s resumes as guide.
 3. **Destructive steps** (`destructive: true`) are never performed by the widget, in any mode. `destructive` is required in the format.
 4. **Typing** only uses a `static` value source, never into password or payment fields.
 5. **Go to URL**: path or http(s) only (validator), same origin only (widget).

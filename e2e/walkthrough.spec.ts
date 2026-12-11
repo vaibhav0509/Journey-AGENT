@@ -30,27 +30,43 @@ test('guide mode: nothing moves until the visitor accepts, then each step waits 
   await expect(text(page, 'Done: Import contacts from CSV.')).toBeVisible();
 });
 
-test('do it for me: the widget acts across pages but never clicks the destructive step', async ({ page }) => {
+test('do it for me does one step per press and never the destructive step', async ({ page }) => {
   await page.getByRole('button', { name: 'Show me' }).click();
-  await page.getByRole('button', { name: 'Do it for me' }).click();
+  const drive = () => page.locator('journey-agent-root .card').getByRole('button', { name: 'Do it for me' }).click();
 
+  await drive();
+  await expect(page).toHaveURL(/contacts\.html/);
+  await expect(text(page, 'Step 2 of 4')).toBeVisible();
+  await page.waitForTimeout(1500); // driving would have clicked Import by now
+  await expect(page).toHaveURL(/contacts\.html/);
+
+  await drive();
   await expect(page).toHaveURL(/import\.html/);
+  await expect(text(page, 'Step 3 of 4')).toBeVisible();
+  await drive();
   await expect(page.getByLabel('List name')).toHaveValue('Newsletter');
   await expect(text(page, 'Step 4 of 4 · you do this one')).toBeVisible();
-  await expect(text(page, /I won't do this one for you\./)).toBeVisible();
   await page.waitForTimeout(1500);
   await expect(page.getByText(/Imported into/)).toHaveCount(0);
 });
 
-test('a click off the route ends the walkthrough and it does not resume', async ({ page }) => {
+test('a click away from the highlighted item is ignored and the step stays', async ({ page }) => {
   await page.getByRole('button', { name: 'Show me' }).click();
   await expect(text(page, 'Step 1 of 4')).toBeVisible();
   // Right edge of the heading: the step bubble covers its left side.
   await page.getByRole('heading', { name: 'Welcome to the demo shop' }).click({ position: { x: 600, y: 10 } });
-  await expect(text(page, /Step \d of 4/)).toHaveCount(0);
-  await page.reload();
-  await page.waitForTimeout(500);
-  await expect(text(page, /Step \d of 4/)).toHaveCount(0);
+  await expect(text(page, 'Step 1 of 4')).toBeVisible();
+});
+
+test('Stop leaves a Paused card that picks up where it left off', async ({ page }) => {
+  await page.getByRole('button', { name: 'Show me' }).click();
+  await expect(text(page, 'Step 1 of 4')).toBeVisible();
+  await page.getByRole('button', { name: 'Stop' }).click();
+  await expect(text(page, 'Paused')).toBeVisible();
+  await expect(text(page, /step 1 of 4/)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Pick up where we left off' }).click();
+  await expect(text(page, 'Step 1 of 4')).toBeVisible();
 });
 
 test('Stop ends the walkthrough', async ({ page }) => {

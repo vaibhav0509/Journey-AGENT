@@ -74,11 +74,16 @@ const CSS = `
 .greet button{position:absolute;top:4px;right:4px;border:0;padding:2px 7px;background:none}
 .chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 .chip{border-color:var(--a,#3346d3);color:var(--a,#3346d3);border-radius:16px;padding:4px 11px;text-align:left}
-.checklist{border:1px solid #d9dde5;border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:4px}
-.checklist ol{padding:0;list-style:none}
-.checklist .item{width:100%;text-align:left;border:0;padding:6px 4px;border-radius:6px}
-.checklist .item:hover{background:#eef0f4}
-.checklist .item.done{color:#5b6372}
+.checklist{display:flex;flex-direction:column;gap:8px}
+.checklist .head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.checklist .head p{margin:0}
+.segs{display:flex;gap:4px}.segs i{flex:1;height:4px;border-radius:2px;background:#d9dde5}.segs i.on{background:var(--a,#3346d3)}
+.jcard{display:grid;grid-template-columns:1fr auto;gap:2px 10px;width:100%;text-align:left;border:1px solid #d9dde5;border-radius:10px;padding:10px 12px;background:#fff;color:#161a22;cursor:pointer}
+.jcard:hover{border-color:var(--a,#3346d3)}
+.jcard .label{font-weight:600}
+.jcard .desc{grid-column:1;font-size:12px;color:#5b6372}
+.jcard .go{grid-row:1/3;grid-column:2;align-self:center;color:var(--a,#3346d3);font-weight:700}
+.jcard.done{background:#f4f5f8;color:#5b6372}.jcard.done .label{font-weight:500}
 .panel header .sub{font-weight:400;font-size:12px;color:#5b6372}
 .dots{display:inline-flex;gap:3px;margin-right:6px;vertical-align:middle}
 .dots i{width:6px;height:6px;border-radius:50%;background:#8a91a0;animation:jab 1s infinite ease-in-out}
@@ -192,6 +197,18 @@ export class Ui {
     this.target = el;
     this.show(h('div', { className: 'ring' }), h('div', { className: 'cursor' }), this.bubble);
     this.track();
+  }
+
+  /** After Stop: where the visitor got to, with a button to carry on (a click, so consent still holds). */
+  paused(title: string, position: number, total: number, narration: string, onResume: () => void) {
+    this.clear();
+    const text = `We got as far as step ${position} of ${total}: ${narration}`;
+    this.live.textContent = `Paused. ${text}`;
+    const resume = button('Pick up where we left off', () => { this.clear(); onResume(); }, true);
+    this.show(
+      this.card('Paused', h('p', { className: 'meta', textContent: title }), h('p', { textContent: text }), h('div', { className: 'row' }, resume, button('Close', () => this.clear()))),
+    );
+    resume.focus();
   }
 
   message(text: string) {

@@ -85,7 +85,7 @@ async function begin(id: string, mode: 'guide' | 'drive' = 'guide') {
 
 const describe = async (id: string) => {
   const j = await fetchJourney(id);
-  return { title: j.title, steps: j.steps.length };
+  return { title: j.title, steps: j.steps.length, description: j.description };
 };
 
 async function startJourney(id: string) {

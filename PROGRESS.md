@@ -11,11 +11,11 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] `packages/widget`, one file built with esbuild:
   - [x] Offer card; nothing plays until the visitor clicks **Show me**.
   - [x] Guide mode: cursor, highlight ring with dimmed page, step bubble (Stop, Next, Do it for me).
-  - [x] "Do it for me": the widget clicks and types itself; visitor key input switches back to guide mode.
+  - [x] "Do it for me": the widget clicks or types one step, then goes back to guide mode (changed 2026-12-11, after how the Karumi agent behaves); visitor key input also switches back to guide mode.
   - [x] Destructive steps are highlight-only in every mode. Typing only from a static value, never into password or card fields.
   - [x] Element finder: CSS, `role=x[name="y"]` and `text="y"` selectors, fallbacks, visible, enabled and not-covered checks, waits with timeout.
   - [x] Resumes across full page loads and SPA route changes, pinned to the journey version it started (stored in `sessionStorage`, expires after 30 min).
-  - [x] An off-route click or Stop ends the walkthrough.
+  - [x] A click away from the highlighted item is ignored (changed 2026-12-11; it used to end the walkthrough). Stop leaves a Paused card with "Pick up where we left off".
   - [x] Narrow screens get the journey as a numbered list, no cursor.
   - [x] Shadow DOM, text-only rendering, screen-reader live region, keyboard buttons, reduced motion.
   - [x] Every entry point wrapped so the widget never throws into the host page.
@@ -205,6 +205,8 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 - [x] Agent `brevo` (`apps/server/agents/brevo`), allowed on `app-staging.51b.dev` and the PoC preview host. Journeys `import-contacts`, `create-campaign`, `setup-sender-domain` all start at the home page and go through the left menu. Selectors read from the live staging pages; not yet replayed.
 - [x] Widget: a journey started on another page first goes to its `start_url` (same origin only, once, no loop), then plays from step 1. The visitor has already clicked Show me. Playwright test in `e2e/walkthrough.spec.ts`.
 - [x] Seeding (`store.ts`, both stores): a journey file with a higher `version` than the stored one replaces it at startup, so a deploy can ship a fixed walkthrough. Same or lower version and agent settings are never touched. Memory store tested; the Postgres SQL is not tested yet (needs `TEST_DATABASE_URL` on a throwaway branch).
+- [x] Widget, matched to the Karumi agent on app-staging.51b.dev: one step per "Do it for me", stray clicks ignored, Stop leaves a Paused card that resumes. Playwright tests updated.
+- [x] Chat checklist is now journey cards (title, description from the walkthrough, ✓ when done, progress bar, "n of N done"). A card only shows the usual offer, so starting is still a second click. `brevo` agent has its three walkthroughs as the checklist (applies on a fresh seed; the Railway store keeps its own settings, set it in the dashboard Conversation tab).
 - Not done: `create-campaign` stops at the Email card (the next page may create a draft); the Railway store keeps its own `allowed_domains` (file edits don't overwrite it, use the dashboard).
 
 ## Demo on vaibhav0509.com: what's left

@@ -55,7 +55,7 @@ sequenceDiagram
 
 ### 💬 Chat widget
 - Streamed answers; walkthrough offers only start on a click
-- **Show me** narrates; **Do it for me** clicks through, never destructive steps
+- **Show me** narrates; **Do it for me** does one step per press (then the next step waits for the visitor), never destructive steps; a click away from the highlighted item is ignored; **Stop** leaves a Paused card with "Pick up where we left off"
 - 🎙️ **Voice**: speak a question, hear the reply (browser speech, free)
 - 📚 Cited sources under answers from the knowledge base
 - 🎨 8 chat-button designs, 4 animations, colours, layouts

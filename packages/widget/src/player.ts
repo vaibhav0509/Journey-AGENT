@@ -7,7 +7,7 @@ const RESUME_TTL_MS = 30 * 60_000; // shortcut: plan leaves the inactivity timeo
 const DRIVE_RESUME_MS = 15_000; // shortcut: a page that loads slower than this drops back to guide mode; tune with real sites
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-type Outcome = 'next' | 'stop' | Mode;
+type Outcome = 'next' | 'stop' | 'pause' | Mode;
 
 interface Progress {
   journey: JourneyVersion;
@@ -107,7 +107,8 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
     const step = journey.steps[index];
     save({ journey, index, mode });
     tell('step');
-    const advance = () => save({ journey, index: index + 1, mode });
+    // "Do it for me" does one step: the next one, and the next page, start in guide mode.
+    const advance = () => save({ journey, index: index + 1, mode: 'guide' });
 
     let el: Element | null = null;
     if (step.type !== 'goto') {
@@ -127,8 +128,17 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
     const outcome = await doStep(ui, step, el, index + 1, journey.steps.length, mode, run.signal, advance);
     if (run.signal.aborted) return; // another walkthrough replaced this one
     if (outcome === 'stop') return (tell('stopped'), stop());
-    if (outcome === 'next') index++;
-    else mode = outcome; // switched between guide and drive: redo this step in the new mode
+    if (outcome === 'pause') {
+      tell('stopped');
+      stop();
+      // Resuming is a visitor click; if they left the step's page, start over from the first step (it goes to the start page).
+      const at = matchUrlPattern(step.url_pattern, location.pathname) ? index : 0;
+      return ui.paused(journey.title, index + 1, journey.steps.length, step.narration, () => void play(ui, journey, at, 'guide').catch((e) => console.error('[journey-agent]', e)));
+    }
+    if (outcome === 'next') {
+      index++;
+      mode = 'guide';
+    } else mode = outcome; // switched between guide and drive: redo this step in the new mode
   }
   tell('done');
   end(ui, `Done: ${journey.title}.`);
@@ -212,18 +222,15 @@ function doStep(
     if (el) el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
     ui.point(el, {
       narration: step.narration, position, total, mode, visitorOnly: onlyVisitor,
-      onStop: () => finish('stop'), onNext: next, onDrive: () => finish('drive'),
+      onStop: () => finish('pause'), onNext: next, onDrive: () => finish('drive'),
     });
 
-    // Visitor clicks: on the target they complete a click step; anywhere else they end the walkthrough.
+    // Visitor clicks: on the target they complete a click step; a click elsewhere is ignored and the step stays.
+    // (If it navigates away, the next page can't find this step and the walkthrough ends with a message.)
     on(document, 'click', (e) => {
       if (!fromVisitor(e)) return;
       const target = e.target as Element;
-      if (el && (el.contains(target) || target.closest?.('label')?.control === el)) {
-        if (step.type === 'click') next();
-        return;
-      }
-      finish('stop');
+      if (el && (el.contains(target) || target.closest?.('label')?.control === el) && step.type === 'click') next();
     });
     if (el && step.type === 'type') on(el, 'change', (e) => e.isTrusted && next());
     if (step.type === 'press') on(document, 'keydown', (e) => fromVisitor(e) && (e as KeyboardEvent).key === step.key && next());

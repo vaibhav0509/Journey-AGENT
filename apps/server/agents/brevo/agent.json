@@ -1,12 +1,34 @@
 {
   "name": "Brevo guide",
   "enabled": true,
-  "allowed_domains": ["app-staging.51b.dev", "poc-journey-agent--du-product-homepage.pages.51b.dev"],
+  "allowed_domains": [
+    "app-staging.51b.dev",
+    "poc-journey-agent--du-product-homepage.pages.51b.dev"
+  ],
   "limits": {
     "max_message_chars": 500,
     "max_turns": 20,
     "requests_per_minute_per_ip": 20,
     "requests_per_minute_per_session": 6,
     "daily_token_cap": 200000
+  },
+  "conversation": {
+    "checklist": {
+      "title": "New here? Start strong with a few steps",
+      "items": [
+        {
+          "label": "Import your contacts",
+          "journey_id": "import-contacts"
+        },
+        {
+          "label": "Set up your sender domain",
+          "journey_id": "setup-sender-domain"
+        },
+        {
+          "label": "Create your first campaign",
+          "journey_id": "create-campaign"
+        }
+      ]
+    }
   }
 }

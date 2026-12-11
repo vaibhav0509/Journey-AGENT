@@ -12,7 +12,7 @@ export interface ChatOptions {
   /** Which offer button is the main one; both always need a click (plan 5.3 Consent). */
   defaultMode?: 'guide' | 'drive';
   /** Title and length of a walkthrough, for checklist offers. */
-  describe?(journeyId: string): Promise<{ title: string; steps: number }>;
+  describe?(journeyId: string): Promise<{ title: string; steps: number; description?: string }>;
 }
 
 /** apps/server/src/agents.ts Conversation, as /config sends it. */
@@ -256,18 +256,30 @@ export class Chat {
     }
   }
 
-  /** "0 of 3" list; ticks come from walkthroughs finished in this browser (no visitor data leaves it). */
+  /**
+   * One card per walkthrough, with a progress bar ("1 of 3 done"). A card only shows the offer, so starting is still a
+   * second click (plan 5.3 Consent). Ticks come from walkthroughs finished in this browser (no visitor data leaves it).
+   */
   private checklist(list: Conversation['checklist']) {
     const done = doneSet(this.options.agent);
     const count = list.items.filter((i) => done.has(i.journey_id)).length;
+    const cards = list.items.map((item) => {
+      const tick = done.has(item.journey_id);
+      const desc = h('span', { className: 'desc' });
+      const go = h('span', { className: 'go', textContent: tick ? '✓' : '›' });
+      go.setAttribute('aria-hidden', 'true');
+      // The walkthrough's own description fills the card once it loads; a card without one still works.
+      void this.options.describe?.(item.journey_id).then((d) => { desc.textContent = d.description ?? ''; }).catch(() => {});
+      const card = h('button', { type: 'button', className: tick ? 'jcard done' : 'jcard', onclick: () => void this.pick(item.journey_id) },
+        h('span', { className: 'label', textContent: item.label }), desc, go);
+      return card;
+    });
+    const bar = h('div', { className: 'segs' }, ...list.items.map((i) => h('i', { className: done.has(i.journey_id) ? 'on' : '' })));
+    bar.setAttribute('aria-hidden', 'true');
     const box = h('section', { className: 'checklist' },
-      h('p', { className: 'title', textContent: list.title || 'Get started' }),
-      h('p', { className: 'meta', textContent: `${count} of ${list.items.length} done` }),
-      h('ol', {}, ...list.items.map((item) => {
-        const tick = done.has(item.journey_id);
-        const b = h('button', { type: 'button', className: tick ? 'item done' : 'item', textContent: `${tick ? '✓ ' : ''}${item.label}`, onclick: () => void this.pick(item.journey_id) });
-        return h('li', {}, b);
-      })),
+      h('div', { className: 'head' }, h('p', { className: 'title', textContent: list.title || 'Get started' }), h('p', { className: 'meta', textContent: `${count} of ${list.items.length} done` })),
+      bar,
+      ...cards,
     );
     box.setAttribute('aria-label', list.title || 'Get started');
     this.log.append(box);
