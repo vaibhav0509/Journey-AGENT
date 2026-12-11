@@ -1,7 +1,7 @@
 {
   "name": "Brevo guide",
   "enabled": true,
-  "allowed_domains": ["app-staging.51b.dev"],
+  "allowed_domains": ["app-staging.51b.dev", "poc-journey-agent--du-product-homepage.pages.51b.dev"],
   "limits": {
     "max_message_chars": 500,
     "max_turns": 20,
