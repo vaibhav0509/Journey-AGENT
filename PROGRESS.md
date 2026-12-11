@@ -204,6 +204,7 @@ Last updated: 2026-11-27. Phases follow the Notion plan, section 7.
 
 - [x] Agent `brevo` (`apps/server/agents/brevo`), allowed on `app-staging.51b.dev` and the PoC preview host. Journeys `import-contacts`, `create-campaign`, `setup-sender-domain` all start at the home page and go through the left menu. Selectors read from the live staging pages; not yet replayed.
 - [x] Widget: a journey started on another page first goes to its `start_url` (same origin only, once, no loop), then plays from step 1. The visitor has already clicked Show me. Playwright test in `e2e/walkthrough.spec.ts`.
+- [x] Seeding (`store.ts`, both stores): a journey file with a higher `version` than the stored one replaces it at startup, so a deploy can ship a fixed walkthrough. Same or lower version and agent settings are never touched. Memory store tested; the Postgres SQL is not tested yet (needs `TEST_DATABASE_URL` on a throwaway branch).
 - Not done: `create-campaign` stops at the Email card (the next page may create a draft); the Railway store keeps its own `allowed_domains` (file edits don't overwrite it, use the dashboard).
 
 ## Demo on vaibhav0509.com: what's left

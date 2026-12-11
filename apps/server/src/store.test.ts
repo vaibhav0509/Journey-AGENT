@@ -84,6 +84,11 @@ for (const [name, make] of [
 
       await store.saveJourney(id, { ...journey, title: 'Edited' });
       assert.equal((await store.loadAgents()).get(id)!.journeys.get('import-contacts')!.title, 'Edited');
+      await store.seedAgents(new Map([[id, agent]])); // same version: the dashboard's edit stays
+      assert.equal((await store.loadAgents()).get(id)!.journeys.get('import-contacts')!.title, 'Edited');
+      const newer = { ...agent, journeys: new Map([['import-contacts', { ...journey, version: journey.version + 1, title: 'From file' }]]) };
+      await store.seedAgents(new Map([[id, newer]])); // higher version in the file: it replaces the stored one
+      assert.equal((await store.loadAgents()).get(id)!.journeys.get('import-contacts')!.title, 'From file');
       const shot = { image: 'abc', box: { x: 1, y: 2, width: 3, height: 4 } };
       await store.saveScreenshots(id, 'import-contacts', { k1: shot });
       await store.saveScreenshots(id, 'import-contacts', { k2: shot }); // replaces, never merges

@@ -179,7 +179,7 @@ The root `Dockerfile` builds one image: the API, which also serves the widget at
 
 Sandbox rules: one at a time; closes after 10 minutes without input or 30 minutes in total; the start page and every page it opens must be on the agent's websites; it can't reach private addresses (localhost, Railway's private network, cloud metadata); no downloads, pop-ups or service workers. Use a test account: what you type passes through the server (typed values are never saved in the walkthrough). `SANDBOX_ALLOW_LOCAL=1` lets it open localhost for local development and tests only; never set it on Railway.
 
-Agent folders in `apps/server/agents/` seed the store at startup: a new agent or a new walkthrough file is added, but an agent or walkthrough the store already has is **not** overwritten, so dashboard edits survive redeploys. To change an existing one, use the dashboard.
+Agent folders in `apps/server/agents/` seed the store at startup: a new agent or a new walkthrough file is added. An agent the store already has is **not** overwritten (settings such as allowed domains change in the dashboard). A walkthrough the store already has is replaced only when the file's `version` is **higher** than the stored one, so a deploy can ship a fixed walkthrough by raising its `version`; dashboard edits survive redeploys while the file's version stays at or below the stored one. Note that a dashboard save also raises the stored version, so a file must be raised above it to win.
 
 Local development: `npm run server` (with `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL=http://localhost:8787` in `.env`) and `npm run dashboard` (Vite on :5173, proxies to the API).
 

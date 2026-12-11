@@ -153,7 +153,8 @@ export function memoryStore(now = Date.now): Store {
       for (const [id, a] of seed) {
         const stored = agents.get(id);
         if (!stored) agents.set(id, { ...a, journeys: new Map(a.journeys) });
-        else for (const [jid, j] of a.journeys) if (!stored.journeys.has(jid)) stored.journeys.set(jid, j);
+        // A new walkthrough id is added; a file with a higher version replaces the stored one (a deploy can ship a fix).
+        else for (const [jid, j] of a.journeys) if (j.version > (stored.journeys.get(jid)?.version ?? 0)) stored.journeys.set(jid, j);
       }
     },
     async loadAgents() {
@@ -266,7 +267,13 @@ export function postgresStore(connectionString: string): Store {
       for (const [id, a] of seed) {
         await pool.query('INSERT INTO agents (id, settings) VALUES ($1, $2) ON CONFLICT DO NOTHING', [id, agentSettings(a)]);
         for (const j of a.journeys.values()) {
-          await pool.query('INSERT INTO journeys (agent_id, journey_id, body) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [id, j.journey_id, j]);
+          // Same rule as the memory store: new ids are added, a higher file version replaces the stored one, anything else stays.
+          await pool.query(
+            `INSERT INTO journeys (agent_id, journey_id, body) VALUES ($1, $2, $3)
+             ON CONFLICT (agent_id, journey_id) DO UPDATE SET body = EXCLUDED.body, updated_at = now()
+             WHERE (journeys.body->>'version')::int < (EXCLUDED.body->>'version')::int`,
+            [id, j.journey_id, j],
+          );
         }
       }
     },
