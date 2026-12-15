@@ -34,6 +34,8 @@ export type SandboxInput =
   | { type: 'wheel'; dx: number; dy: number }
   | { type: 'key'; key: string }
   | { type: 'text'; text: string }
+  /** Several typed characters at once, still with key events (the dashboard batches fast typing into one request). */
+  | { type: 'type'; text: string }
   | { type: 'back' | 'reload' };
 
 export interface SandboxOptions {
@@ -96,7 +98,7 @@ export class Sandbox {
       this.emit({ type: 'frame', data });
       void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
     });
-    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 70, maxWidth: VIEWPORT.width, maxHeight: VIEWPORT.height });
+    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 55, maxWidth: VIEWPORT.width, maxHeight: VIEWPORT.height });
 
     this.pollTimer = setInterval(() => this.emitSteps(), 300);
     this.lifeTimer = setTimeout(() => void this.close('The sandbox closes after 30 minutes.'), MAX_LIFETIME_MS);
@@ -137,6 +139,7 @@ export class Sandbox {
       case 'wheel': return page.mouse.wheel(event.dx, event.dy);
       case 'key': return event.key.length === 1 ? page.keyboard.type(event.key) : page.keyboard.press(event.key);
       case 'text': return page.keyboard.insertText(event.text);
+      case 'type': return page.keyboard.type(event.text);
       case 'back': return void (await page.goBack().catch(() => null));
       case 'reload': return void (await page.reload().catch(() => null));
     }
@@ -252,6 +255,8 @@ export function parseInput(body: Record<string, unknown>): SandboxInput | null {
       return typeof body.key === 'string' && /^[^\s]{1,24}$|^ $/.test(body.key) ? { type: 'key', key: body.key } : null;
     case 'text':
       return typeof body.text === 'string' && body.text.length > 0 && body.text.length <= 2000 ? { type: 'text', text: body.text } : null;
+    case 'type':
+      return typeof body.text === 'string' && body.text.length > 0 && body.text.length <= 64 && !/[\r\n\t]/.test(body.text) ? { type: 'type', text: body.text } : null;
     case 'back':
     case 'reload':
       return { type: body.type };

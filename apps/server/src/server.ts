@@ -2,7 +2,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
-import { embed, LlmError, type LlmConfig } from '@journey-agent/llm';
+import { audioFormat, embed, LlmError, speak, transcribe, voiceEnabled, type LlmConfig } from '@journey-agent/llm';
 import { JourneyError, parseJourney, type JourneyVersion } from '@journey-agent/step-format';
 import { AgentError, agentSettings, originAllowed, parseAgent, type Agent } from './agents.ts';
 import type { Auth } from './auth.ts';
@@ -27,6 +27,9 @@ const MAX_SOURCE_CHARS = 300_000; // about a 100-page document
 const MAX_AGENT_CHUNKS = 2000; // search scans one agent's chunks (migration 006)
 const KNOWLEDGE_ADDS_PER_MINUTE = 10; // each one pays for embeddings
 const PASSAGES_PER_ANSWER = 5;
+const MAX_AUDIO_BYTES = 1_000_000; // about a minute of speech as webm/opus; the widget stops recording after 20 seconds
+const MAX_SPEAK_CHARS = 800; // a few sentences; longer replies are cut by the widget
+const VOICE_PER_MINUTE = 20; // per chat: one question and one spoken reply every few seconds is already fast
 
 export const CAP_TEXT = 'The assistant is not available right now. Please try again later.';
 export const TURN_LIMIT_TEXT = 'This chat has reached its length limit. Reload the page to start a new one.';
@@ -179,7 +182,7 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
         // Checklist items whose walkthrough was deleted would only show an error, so they are left out.
         const items = agent.conversation.checklist.items.filter((i) => agent.journeys.has(i.journey_id));
         const conversation = { ...agent.conversation, checklist: { ...agent.conversation.checklist, items } };
-        return json(res, 200, { enabled: agent.enabled, name: agent.name, appearance: agent.appearance, conversation, default_mode: capabilities.default_mode }, 'max-age=30');
+        return json(res, 200, { enabled: agent.enabled, name: agent.name, appearance: agent.appearance, conversation, default_mode: capabilities.default_mode, server_voice: agent.conversation.voice && voiceEnabled(llm) }, 'max-age=30');
       }
       const journey = agent.enabled ? agent.journeys.get(decodeURIComponent(agentPath[3])) : undefined;
       if (!journey) throw new HttpError(404, 'Unknown journey');
@@ -260,6 +263,53 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
         await store.unlockSession(token, turn);
       }
       return;
+    }
+
+    // Voice (the visitor's own click starts it): audio comes here, never straight to the provider. Same session, origin and
+    // limits as messages; what is said is never logged or stored. Counted against the agent's daily cap (shortcut: 1 unit
+    // per KB of audio and per 4 characters spoken, not real prices, until the paid models are used).
+    if (req.method === 'POST' && (url.pathname === '/v1/voice/transcribe' || url.pathname === '/v1/voice/speak')) {
+      const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+      const session = token ? await store.getSession(token, now()) : undefined;
+      if (!token || !session) expired(res, origin);
+      const agent = agents.get(session.agentId)!;
+      if (origin !== session.origin) throw new HttpError(403, 'Wrong origin for this session');
+      cors(res, agent, origin);
+      if (!agent.enabled) throw new HttpError(403, 'This agent is disabled');
+      if (!agent.conversation.voice || !voiceEnabled(llm)) throw new HttpError(404, 'Voice is off for this agent');
+      if (!allow(`ip:${ip}:voice`, agent.limits.requestsPerMinutePerIp * 2) || !allow(`voice:${token}`, VOICE_PER_MINUTE)) throw new HttpError(429, 'Too many requests; wait a moment');
+      const abort = new AbortController();
+      res.on('close', () => abort.abort());
+      const started = now();
+      const used = await store.tokensUsed(agent.id, today());
+      if (used >= agent.limits.dailyTokenCap) {
+        log({ level: 'alert', event: 'daily_token_cap', agent: agent.id, tokens: used });
+        throw new HttpError(429, CAP_TEXT);
+      }
+      try {
+        if (url.pathname === '/v1/voice/transcribe') {
+          const format = audioFormat(req.headers['content-type']);
+          if (!format) throw new HttpError(415, 'Send audio: webm, ogg, mp4, mp3 or wav');
+          const audio = await readBytes(req, MAX_AUDIO_BYTES);
+          if (!audio.length) throw new HttpError(400, 'No audio');
+          const text = await transcribe(llm, audio, format, abort.signal);
+          await store.addTokens(agent.id, today(), Math.ceil(audio.length / 1024));
+          log({ event: 'voice_transcribe', agent: agent.id, bytes: audio.length, ms: now() - started });
+          return json(res, 200, { text });
+        }
+        const text = (await readJson(req)).text;
+        if (typeof text !== 'string' || !text.trim() || text.length > MAX_SPEAK_CHARS) throw new HttpError(400, `Text must be 1 to ${MAX_SPEAK_CHARS} characters`);
+        const { audio, contentType } = await speak(llm, text, abort.signal);
+        await store.addTokens(agent.id, today(), Math.ceil(text.length / 4));
+        log({ event: 'voice_speak', agent: agent.id, chars: text.length, bytes: audio.length, ms: now() - started });
+        res.writeHead(200, { 'content-type': contentType, 'content-length': audio.length, 'cache-control': 'no-store' });
+        return res.end(audio);
+      } catch (error) {
+        if (!(error instanceof LlmError)) throw error;
+        if (!abort.signal.aborted) log({ level: 'error', event: 'voice_error', agent: agent.id, error: error.message });
+        // The provider's message can name models or limits; the visitor only needs to know to fall back to typing.
+        throw new HttpError(error.status === 429 ? 429 : 502, 'Voice is not available right now');
+      }
     }
 
     if (req.method === 'POST' && url.pathname === '/v1/chat/event') {
@@ -355,6 +405,8 @@ export function createApp({ agents, llm, log = (e) => console.log(JSON.stringify
     if (action === 'events' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
       const unsubscribe = current.subscribe((e) => {
+        // A slow connection: skip frames instead of queueing them, or the picture falls further behind (the next one is fresher anyway).
+        if (e.type === 'frame' && res.writableNeedDrain) return;
         res.write(`data: ${JSON.stringify(e)}\n\n`);
         if (e.type === 'state' && e.state === 'closed') res.end();
       });
@@ -607,6 +659,19 @@ const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json',
 };
+
+/** The raw request body, refused as soon as it is over the limit (checked on the header first, then while reading). */
+async function readBytes(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  if (Number(req.headers['content-length']) > maxBytes) throw new HttpError(413, 'Request too large');
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) throw new HttpError(413, 'Request too large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 
 async function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
   let size = 0;

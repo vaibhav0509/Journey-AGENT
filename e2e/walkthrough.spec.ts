@@ -14,6 +14,8 @@ test('guide mode: nothing moves until the visitor accepts, then each step waits 
 
   await page.getByRole('button', { name: 'Show me' }).click();
   await expect(text(page, 'Step 1 of 4')).toBeVisible();
+  // "Show me": the visitor does each step, so the bubble offers only Stop (no Next, no Do it for me).
+  await expect(page.locator('journey-agent-root .card').getByRole('button')).toHaveText(['Stop']);
   await page.getByRole('link', { name: 'Contacts', exact: true }).click();
 
   await expect(page).toHaveURL(/contacts\.html/);
@@ -30,13 +32,21 @@ test('guide mode: nothing moves until the visitor accepts, then each step waits 
   await expect(text(page, 'Done: Import contacts from CSV.')).toBeVisible();
 });
 
-test('do it for me does one step per press and never the destructive step', async ({ page }) => {
-  await page.getByRole('button', { name: 'Show me' }).click();
+test('do it for me: Do it for me and Stop on every step, one step per press, never the destructive step', async ({ page }) => {
+  // Chosen on the chat's offer, which leads with Do it for me when the agent's default mode is drive (config rewritten here).
+  await page.route('**/v1/agents/demo/config', async (route) => {
+    const config = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...config, default_mode: 'drive', conversation: { starters: [], suggestions: ['How do I import contacts?'], pages: [], checklist: { title: '', items: [] } } } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open Demo shop helper' }).click();
+  await page.locator('journey-agent-root .panel').getByRole('button', { name: 'How do I import contacts?' }).click();
+  await page.locator('journey-agent-root .offer').getByRole('button', { name: 'Do it for me' }).click();
   const drive = () => page.locator('journey-agent-root .card').getByRole('button', { name: 'Do it for me' }).click();
 
-  await drive();
-  await expect(page).toHaveURL(/contacts\.html/);
+  await expect(page).toHaveURL(/contacts\.html/); // the click on the offer did step 1
   await expect(text(page, 'Step 2 of 4')).toBeVisible();
+  await expect(page.locator('journey-agent-root .card').getByRole('button')).toHaveText(['Stop', 'Do it for me']);
   await page.waitForTimeout(1500); // driving would have clicked Import by now
   await expect(page).toHaveURL(/contacts\.html/);
 
@@ -46,6 +56,7 @@ test('do it for me does one step per press and never the destructive step', asyn
   await drive();
   await expect(page.getByLabel('List name')).toHaveValue('Newsletter');
   await expect(text(page, 'Step 4 of 4 · you do this one')).toBeVisible();
+  await expect(page.locator('journey-agent-root .card').getByRole('button')).toHaveText(['Stop']); // the widget won't do this one
   await page.waitForTimeout(1500);
   await expect(page.getByText(/Imported into/)).toHaveCount(0);
 });
@@ -67,6 +78,19 @@ test('Stop leaves a Paused card that picks up where it left off', async ({ page 
 
   await page.getByRole('button', { name: 'Pick up where we left off' }).click();
   await expect(text(page, 'Step 1 of 4')).toBeVisible();
+});
+
+test('a visitor who jumps ahead gets an offer to continue from the step that page belongs to', async ({ page }) => {
+  await page.getByRole('button', { name: 'Show me' }).click();
+  await page.getByRole('link', { name: 'Contacts', exact: true }).click();
+  await expect(text(page, 'Step 2 of 4')).toBeVisible();
+  await page.goto('/import.html'); // skips step 2; the saved walkthrough resumes at step 2 and can't find it
+  await expect(text(page, 'Looks like you moved on')).toBeVisible({ timeout: 15_000 });
+  await expect(text(page, /step 3 of 4/)).toBeVisible();
+  await expect(text(page, /Step \d of 4 ·/)).toHaveCount(0); // nothing plays until the click
+
+  await page.getByRole('button', { name: 'Continue from here' }).click();
+  await expect(text(page, 'Step 3 of 4')).toBeVisible();
 });
 
 test('Stop ends the walkthrough', async ({ page }) => {
@@ -108,12 +132,12 @@ test('an old "Do it for me" session comes back as guide mode and does not click 
   // Pretend the visitor pressed "Do it for me" a minute ago, then left.
   await page.evaluate(() => {
     const p = JSON.parse(sessionStorage.getItem('journey-agent:progress')!);
-    sessionStorage.setItem('journey-agent:progress', JSON.stringify({ ...p, mode: 'drive', at: Date.now() - 60_000 }));
+    sessionStorage.setItem('journey-agent:progress', JSON.stringify({ ...p, mode: 'drive', assist: 'drive', at: Date.now() - 60_000 }));
   });
   await page.reload();
 
   await expect(text(page, 'Step 1 of 4')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Do it for me' })).toBeVisible(); // guide mode offers it again
+  await expect(page.getByRole('button', { name: 'Do it for me' })).toBeVisible(); // still a Do it for me session, but it waits for a press
   await page.waitForTimeout(1500); // drive mode would have clicked Contacts by now
   await expect(page).not.toHaveURL(/contacts\.html/);
 });

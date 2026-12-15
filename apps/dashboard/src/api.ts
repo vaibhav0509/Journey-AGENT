@@ -148,6 +148,7 @@ export type SandboxInput =
   | { type: 'wheel'; dx: number; dy: number }
   | { type: 'key'; key: string }
   | { type: 'text'; text: string }
+  | { type: 'type'; text: string }
   | { type: 'back' | 'reload' };
 
 /** Same events the widget gets from /v1/chat/message (apps/server/src/chat.ts ServerEvent). */

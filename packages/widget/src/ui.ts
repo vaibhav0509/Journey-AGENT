@@ -8,6 +8,10 @@ export interface PointOptions {
   position: number;
   total: number;
   mode: Mode;
+  /** What the visitor chose at the start. "Show me" (guide): only Stop. "Do it for me" (drive): Do it for me and Stop. */
+  assist: Mode;
+  /** The step has no click or typing to wait for, so it needs a Next button (highlight, hover, go to). */
+  needsNext: boolean;
   /** The visitor must do this step themselves (destructive, sensitive or asks for their input). */
   visitorOnly: boolean;
   onStop(): void;
@@ -178,8 +182,10 @@ export class Ui {
   point(el: Element | null, o: PointOptions) {
     this.clear();
     const status = o.visitorOnly ? ' · you do this one' : o.mode === 'drive' ? ' · doing it for you' : '';
-    const buttons = [button('Stop', o.onStop), button('Next', o.onNext)];
-    if (o.mode === 'guide' && !o.visitorOnly) buttons.push(button('Do it for me', o.onDrive, true));
+    const canDrive = o.assist === 'drive' && !o.visitorOnly;
+    const buttons = [button('Stop', o.onStop)];
+    if (canDrive && o.mode === 'guide') buttons.push(button('Do it for me', o.onDrive, true));
+    if (o.needsNext && !canDrive) buttons.push(button('Next', o.onNext));
     const narration = o.visitorOnly && o.mode === 'drive' ? `${o.narration} I won't do this one for you.` : o.narration;
     this.bubble = h(
       'div',
@@ -209,6 +215,18 @@ export class Ui {
       this.card('Paused', h('p', { className: 'meta', textContent: title }), h('p', { textContent: text }), h('div', { className: 'row' }, resume, button('Close', () => this.clear()))),
     );
     resume.focus();
+  }
+
+  /** The visitor is on a later or earlier step's page: offer to carry on from there (a click, so consent still holds). */
+  offTrack(title: string, position: number, total: number, narration: string, onGo: () => void) {
+    this.clear();
+    const text = `This looks like step ${position} of ${total}: ${narration}`;
+    this.live.textContent = `You moved on. ${text}`;
+    const go = button('Continue from here', () => { this.clear(); onGo(); }, true);
+    this.show(
+      this.card('Looks like you moved on', h('p', { className: 'meta', textContent: title }), h('p', { textContent: text }), h('div', { className: 'row' }, go, button('Close', () => this.clear()))),
+    );
+    go.focus();
   }
 
   message(text: string) {

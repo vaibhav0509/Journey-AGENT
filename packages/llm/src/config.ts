@@ -12,6 +12,11 @@ export interface LlmConfig {
   maxOutputTokens: number;
   /** Same provider's /embeddings model for the knowledge base, e.g. openai/text-embedding-3-small; knowledge is off without it. */
   embeddingModel?: string;
+  /** Speech for the voice helper at the same provider: /audio/transcriptions and /audio/speech. Voice is off unless both models are set. */
+  sttModel?: string;
+  ttsModel?: string;
+  /** The text-to-speech voice, when the model needs one (HeyGen: nadine, bram, ...). */
+  ttsVoice?: string;
 }
 
 export class LlmConfigError extends Error {}
@@ -35,6 +40,9 @@ export function loadLlmConfig(env: Record<string, string | undefined> = process.
     timeoutMs: positiveInt(value('LLM_TIMEOUT_MS'), 'LLM_TIMEOUT_MS', 60_000),
     maxOutputTokens: positiveInt(value('LLM_MAX_OUTPUT_TOKENS'), 'LLM_MAX_OUTPUT_TOKENS', 1024),
     embeddingModel: value('EMBEDDING_MODEL') || undefined,
+    sttModel: value('VOICE_STT_MODEL') || undefined,
+    ttsModel: value('VOICE_TTS_MODEL') || undefined,
+    ttsVoice: value('VOICE_TTS_VOICE') || undefined,
   };
 }
 

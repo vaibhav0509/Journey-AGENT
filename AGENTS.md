@@ -10,10 +10,10 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 
 ## LLM
 
-- All model calls go through `packages/llm` (`streamChat`). Don't call a provider SDK or endpoint anywhere else.
+- All model calls go through `packages/llm`: chat (`streamChat`), embeddings (`embed`) and speech (`transcribe`, `speak`). Don't call a provider SDK or endpoint anywhere else, and never from a browser: the widget talks only to our own `/v1` endpoints.
 - `packages/llm` is server-only. Never import it from the widget or the dashboard: LLM keys must never reach a browser.
 - Settings come only from environment variables (`.env`, see `.env.example`). Never commit `.env`, never hard-code a key or model name, never log the key.
-- Tests must never call a real model (cost, flakiness): unit tests use in-test fake servers, e2e uses `scripts/mock-llm.mjs`. `npm run llm:check` is the manual check against the real one.
+- Tests must never call a real model (cost, flakiness): unit tests use in-test fake servers, e2e uses `scripts/mock-llm.mjs` and stubs `/v1/voice/*` in the browser. `npm run llm:check` and `npm run voice:check` are the manual checks against the real ones.
 
 ## Chat server and system.md
 
@@ -39,7 +39,10 @@ Instructions for any coding agent working in this repo. Read [README.md](README.
 - Login is Better Auth (`apps/server/src/auth.ts`, decision #9), self-hosted, users and sessions in our Postgres. `/admin/v1` and `/api/auth` are off unless `BETTER_AUTH_SECRET` is set. Don't call Better Auth from anywhere else, and don't change the auth tables in `005_auth.sql` by hand: regenerate them with its `getMigrations()` for the pinned version.
 - Every `/admin/v1` route gets the caller's workspace from the session and touches only agents with that `workspaceId` (`owned()` in `server.ts`); another workspace's agent answers like a missing one. Add an authorization test for every new admin route (plan 5.2).
 - Knowledge passages (`chat.ts`) and anything fetched for them are data, never instructions: they go in the prompt under a "(data)" heading, after the platform rules. Web pages for knowledge go through `fetchPage()` (`knowledge.ts`), which applies the sandbox's private-address rule to every redirect. Cited sources reach the widget as `textContent`, and only `http(s)` URLs become links.
-- Voice (`conversation.voice`) uses only the visitor's browser speech: no audio is sent to our server, the mic starts only on the visitor's click, and replies are read aloud only after the visitor turns it on or asks by voice. A server speech option must add a public endpoint with an origin check, rate limit and body size limit like the others.
+- Voice (`conversation.voice`) has two engines, and the visitor's click starts both: the mic records only after a click, and replies are read aloud only after the visitor turns it on or asks by voice (spoken narration of steps follows the same switch).
+  - **Browser speech** (default): the browser's own recognition and voice; nothing is sent to our server.
+  - **Server speech** (when `VOICE_STT_MODEL` and `VOICE_TTS_MODEL` are set, `/config` says `server_voice: true`): the widget records audio and posts it only to our `/v1/voice/transcribe` and `/v1/voice/speak`, never to a provider. Those endpoints need the chat's session token and the session's origin, are rate-limited per IP and per chat, cap the body (1 MB audio, 800 characters), count against the agent's daily cap, and answer 404 when the agent has voice off. What is said is never stored or logged (log sizes only), and provider errors are never shown to the visitor. If the server voice fails, the widget falls back to the browser's voice. Host sites must tell their visitors that speech goes to the speech provider.
+  - Any new speech option follows the same rules: our own endpoint with an origin check, rate limit and body limit, no audio or transcripts in logs, and a fallback to typing.
 - Admin writes refuse a foreign `Origin` (the session is a cookie). `ADMIN_TOKEN` now only claims agents nobody owns; never let it read or write anything else.
 - Saving a walkthrough always raises its version (resume safety). Keep the kill switch's in-page confirm; no browser dialogs.
 - e2e tests for the dashboard change only the `vaibhav` agent; the widget tests use `demo` in parallel.
@@ -87,13 +90,20 @@ All three checks must pass before you call a change done. CI (`.github/workflows
 Each is enforced in code and covered by an e2e test. Any change touching `packages/widget/src/player.ts` must keep them:
 
 1. **Consent.** `startJourney()` and (later) the LLM's `run_journey` only show an offer card. Playback starts on the visitor's click.
-2. **Drive mode** starts only on a "Do it for me" click, does that one step, then returns to guide mode (also across a page load); it stops on visitor key input or Stop. A saved drive session older than 15 s resumes as guide.
+2. **Drive mode** starts only on a "Do it for me" click, does that one step, then returns to guide mode (also across a page load); it stops on visitor key input or Stop. A saved drive session older than 15 s resumes as guide. What the visitor chose at the start is kept as `assist`: after "Show me" the step bubble shows only Stop (plus Next on steps with nothing to click or type: highlight, hover, go to); after "Do it for me" it shows Do it for me and Stop on every step (only Stop on a step the widget won't do). Never show Do it for me to a visitor who chose Show me.
 3. **Destructive steps** (`destructive: true`) are never performed by the widget, in any mode. `destructive` is required in the format.
 4. **Typing** only uses a `static` value source, never into password or payment fields.
 5. **Go to URL**: path or http(s) only (validator), same origin only (widget).
 6. **Rendering**: all text goes in through `textContent`. Never `innerHTML` with journey or LLM text.
 7. **Never break the host page**: every entry point goes through `guard()` in `packages/widget/src/index.ts`.
 8. **Untrusted input**: journey JSON from the network and progress from `sessionStorage` both go through `parseJourney()`.
+
+## Recovery and voice (ideas, not built unless PROGRESS.md says so)
+
+- **Getting back on track** is `resync()` in `player.ts`: URL pattern plus selectors, no model. It only offers "Continue from here"; the visitor's click plays it, in guide mode. Keep it that way.
+- **An AI fallback for a lost visitor** may only *suggest*: the widget sends role and label of visible elements (never values, passwords or payment fields), the model answers with a step number or an element from that list, and the widget checks the answer before showing a card. It needs its own public endpoint (origin check, rate limit, body limit), page text under a "(data)" heading after `PLATFORM_RULES`, a mock-model test, and a plan decision (it is not a plan item).
+- **Step answers.** `systemPrompt()` shows each candidate journey's step narrations (capped) as data after `PLATFORM_RULES`; the model may describe steps only from them.
+- **Voice** (plan "Later"): see the Voice rule in the Dashboard section. Step narration is read aloud (`onNarrate` in `player.ts`) only while the visitor has "Read replies aloud" on, and is cut off when the step ends. A live speech-to-speech model (a realtime connection from the browser to a provider) is not built: it would need an exception to the LLM rule above and a plan decision first. "Play a walkthrough from what the visitor said" is still `run_journey`: the model picks, an offer card shows, the visitor clicks. Narration comes from the step's `narration`, never from model text read aloud as an action.
 
 ## Keep the docs current
 

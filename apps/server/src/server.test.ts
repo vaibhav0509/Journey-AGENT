@@ -11,7 +11,7 @@ import { createAuth } from './auth.ts';
 import { NO_REPLY_TEXT, OFFER_TEXT, offerable, pickCandidates, systemPrompt } from './chat.ts';
 import { CAP_TEXT, createApp, ERROR_TEXT, TURN_LIMIT_TEXT, type AppOptions } from './server.ts';
 import { memoryStore } from './store.ts';
-import { replayKey, stepKey } from './sandbox.ts';
+import { parseInput, replayKey, stepKey } from './sandbox.ts';
 
 const ORIGIN = 'http://localhost:4173';
 const demoJourney = await readFile(new URL('../agents/demo/journeys/import-contacts.json', import.meta.url), 'utf8');
@@ -87,9 +87,11 @@ before(async () => {
   await writeAgent(dir, 'short', { limits: { max_turns: 1 } });
   await writeAgent(dir, 'capped', { limits: { daily_token_cap: 100 } });
   await writeAgent(dir, 'strict', { limits: { requests_per_minute_per_session: 1 } });
+  await writeAgent(dir, 'talk', { conversation: { voice: true } });
+  await writeAgent(dir, 'talkcap', { conversation: { voice: true }, limits: { daily_token_cap: 2 } });
   const agents = await loadAgents(dir);
   const llmUrl = `http://localhost:${(llm.address() as AddressInfo).port}/v1`;
-  api = createApp({ agents, llm: { baseUrl: llmUrl, apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100 }, log: (e) => logs.push(e) });
+  api = createApp({ agents, llm: { baseUrl: llmUrl, apiKey: '', model: 'test', timeoutMs: 2000, maxOutputTokens: 100, sttModel: 'stt-test', ttsModel: 'tts-test', ttsVoice: 'nadine' }, log: (e) => logs.push(e) });
   await new Promise<void>((r) => api.listen(0, r));
   base = `http://localhost:${(api.address() as AddressInfo).port}`;
 });
@@ -215,11 +217,11 @@ test('model failure: a friendly error event, logged', async () => {
 
 test('config and journey endpoints, with the kill switch', async () => {
   const config = await fetch(`${base}/v1/agents/shop/config`, { headers: { origin: ORIGIN } });
-  assert.deepEqual(await config.json(), { enabled: true, name: 'shop', appearance: DEFAULT_APPEARANCE, conversation: DEFAULT_CONVERSATION, default_mode: 'guide' });
+  assert.deepEqual(await config.json(), { enabled: true, name: 'shop', appearance: DEFAULT_APPEARANCE, conversation: DEFAULT_CONVERSATION, default_mode: 'guide', server_voice: false });
   assert.equal(config.headers.get('access-control-allow-origin'), ORIGIN);
   const journey = await fetch(`${base}/v1/agents/shop/journeys/import-contacts`);
   assert.equal(((await journey.json()) as { steps: unknown[] }).steps.length, 4);
-  assert.deepEqual(await (await fetch(`${base}/v1/agents/off/config`)).json(), { enabled: false, name: 'off', appearance: DEFAULT_APPEARANCE, conversation: DEFAULT_CONVERSATION, default_mode: 'guide' });
+  assert.deepEqual(await (await fetch(`${base}/v1/agents/off/config`)).json(), { enabled: false, name: 'off', appearance: DEFAULT_APPEARANCE, conversation: DEFAULT_CONVERSATION, default_mode: 'guide', server_voice: false });
   assert.equal((await fetch(`${base}/v1/agents/off/journeys/import-contacts`)).status, 404);
   assert.equal((await fetch(`${base}/v1/agents/shop/journeys/nope`)).status, 404);
 });
@@ -474,6 +476,88 @@ test('knowledge: add text, files and pages, search them in chat with citations; 
   }
 });
 
+test('sandbox input: typed runs are short, single-line text; bad input is refused', () => {
+  assert.deepEqual(parseInput({ type: 'type', text: 'hello world' }), { type: 'type', text: 'hello world' });
+  assert.equal(parseInput({ type: 'type', text: '' }), null);
+  assert.equal(parseInput({ type: 'type', text: 'x'.repeat(65) }), null);
+  assert.equal(parseInput({ type: 'type', text: 'a\nb' }), null, 'Enter and Tab are keys, not typed text');
+  assert.equal(parseInput({ type: 'type', text: 5 }), null);
+});
+
+// Voice: audio goes to our server, which asks the provider; every guard of the other public endpoints applies.
+const transcribeCall = (t: string | undefined, body: BodyInit | null, type = 'audio/webm;codecs=opus', origin = ORIGIN) =>
+  fetch(`${base}/v1/voice/transcribe`, { method: 'POST', headers: { origin, 'content-type': type, ...(t ? { authorization: `Bearer ${t}` } : {}) }, body });
+const speakCall = (t: string | undefined, text: unknown, origin = ORIGIN) =>
+  fetch(`${base}/v1/voice/speak`, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...(t ? { authorization: `Bearer ${t}` } : {}) }, body: JSON.stringify({ text }) });
+const audioReply = (_b: unknown, res: ServerResponse) => res.writeHead(200, { 'content-type': 'audio/mpeg' }).end(Buffer.from([9, 8, 7]));
+
+test('voice /config: the widget is told to use the server voice only where the agent has voice on', async () => {
+  const config = async (agent: string) => (await (await fetch(`${base}/v1/agents/${agent}/config`, { headers: { origin: ORIGIN } })).json()) as { server_voice: boolean };
+  assert.equal((await config('talk')).server_voice, true);
+  assert.equal((await config('shop')).server_voice, false, 'voice is off for this agent');
+});
+
+test('voice transcribe: audio in, text out; the provider gets the model, format and base64 audio; the words are not logged', async () => {
+  const t = await token('talk');
+  reply = (_b, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: 'how do I import contacts' }));
+  const res = await transcribeCall(t, new Uint8Array([1, 2, 3]));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { text: 'how do I import contacts' });
+  assert.deepEqual(llmRequests[0], { model: 'stt-test', input_audio: { data: 'AQID', format: 'webm' } });
+  assert.ok(logs.some((l) => l.event === 'voice_transcribe' && l.bytes === 3));
+  assert.ok(!JSON.stringify(logs).includes('import contacts'), 'what the visitor said is never logged');
+});
+
+test('voice speak: text in, audio out with the model and voice from the settings', async () => {
+  const t = await token('talk');
+  reply = audioReply;
+  const res = await speakCall(t, 'Hello there');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'audio/mpeg');
+  assert.deepEqual([...new Uint8Array(await res.arrayBuffer())], [9, 8, 7]);
+  assert.deepEqual(llmRequests[0], { model: 'tts-test', input: 'Hello there', response_format: 'mp3', voice: 'nadine' });
+  assert.ok(!JSON.stringify(logs).includes('Hello there'));
+});
+
+test('voice: needs a chat session from the same website, an agent with voice on, and valid input', async () => {
+  reply = audioReply;
+  const t = await token('talk');
+  assert.equal((await speakCall(undefined, 'hi')).status, 401);
+  assert.equal((await speakCall(t, 'hi', 'https://evil.example')).status, 403);
+  assert.equal((await speakCall(await token('shop'), 'hi')).status, 404, 'voice is off for this agent');
+  assert.equal((await transcribeCall(t, new Uint8Array([1]), 'text/html')).status, 415);
+  assert.equal((await transcribeCall(t, new Uint8Array(0))).status, 400);
+  assert.equal((await transcribeCall(t, new Uint8Array(1_000_001))).status, 413);
+  assert.equal((await speakCall(t, '')).status, 400);
+  assert.equal((await speakCall(t, 'x'.repeat(801))).status, 400);
+  assert.equal((await speakCall(t, 42)).status, 400);
+  assert.equal(llmRequests.length, 0, 'nothing reached the provider');
+});
+
+test('voice: a chat can speak only so often a minute, and the agent\'s daily cap stops it', async () => {
+  reply = audioReply;
+  const t = await token('talk');
+  const codes: number[] = [];
+  for (let i = 0; i < 22; i++) codes.push((await speakCall(t, 'hi')).status);
+  assert.equal(codes.filter((c) => c === 200).length, 20);
+  assert.deepEqual(codes.slice(20), [429, 429]);
+
+  const capped = await token('talkcap'); // daily_token_cap 2: three KB of audio uses it up
+  reply = (_b, res) => res.writeHead(200, { 'content-type': 'application/json' }).end('{"text":"ok"}');
+  assert.equal((await transcribeCall(capped, new Uint8Array(3000))).status, 200);
+  assert.equal((await transcribeCall(capped, new Uint8Array(10))).status, 429);
+  assert.ok(logs.some((l) => l.event === 'daily_token_cap' && l.agent === 'talkcap'));
+});
+
+test('voice: a provider failure becomes a plain 502 without the provider\'s message', async () => {
+  const t = await token('talk');
+  reply = (_b, res) => res.writeHead(500, { 'content-type': 'application/json' }).end('{"error":{"message":"secret-model-name exploded"}}');
+  const res = await speakCall(t, 'hi');
+  assert.equal(res.status, 502);
+  assert.ok(!(await res.text()).includes('secret-model-name'));
+  assert.ok(logs.some((l) => l.event === 'voice_error'));
+});
+
 test('pickCandidates ranks by overlap with the question', async () => {
   const agents = await loadAgents(join(new URL('../agents', import.meta.url).pathname));
   const demo = agents.get('demo')!;
@@ -481,6 +565,18 @@ test('pickCandidates ranks by overlap with the question', async () => {
   const ranked = pickCandidates([other, ...demo.journeys.values()], 'How do I import my contacts?');
   assert.equal(ranked[0].journey_id, 'import-contacts');
   assert.ok(systemPrompt(demo, ranked).startsWith('# Who you are'));
+});
+
+test('systemPrompt gives the model each candidate\'s steps as data, after the platform rules, trimmed', async () => {
+  const agents = await loadAgents(join(new URL('../agents', import.meta.url).pathname));
+  const demo = agents.get('demo')!;
+  const base = demo.journeys.get('import-contacts')!;
+  const long = { ...base, steps: Array.from({ length: 20 }, (_, i) => ({ ...base.steps[0], narration: `Step text ${i} ${'x'.repeat(300)}` })) };
+  const prompt = systemPrompt(demo, [base, long]);
+  assert.ok(prompt.includes(base.steps[0].narration), 'real narration is in the prompt');
+  assert.ok(prompt.indexOf('## Platform rules') < prompt.indexOf('Walkthroughs you can offer (data)'), 'steps come after the rules');
+  assert.ok(prompt.includes('Step text 14') && !prompt.includes('Step text 15'), 'at most 15 steps per walkthrough');
+  assert.ok(!prompt.includes('x'.repeat(201)), 'each step is trimmed');
 });
 
 test('offerable: switched-off walkthroughs are never offered; "this page only" keeps those starting on the page', async () => {

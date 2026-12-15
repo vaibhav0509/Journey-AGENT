@@ -1,6 +1,6 @@
 import { parseJourney } from '@journey-agent/step-format';
 import { Chat, hiddenOn, markDone, track, type Conversation, type Look } from './chat.ts';
-import { loadProgress, onProgress, play, stop } from './player.ts';
+import { loadProgress, onNarrate, onProgress, play, stop } from './player.ts';
 import { Ui } from './ui.ts';
 
 export interface JourneyAgentApi {
@@ -116,23 +116,24 @@ const init = guard(async () => {
   if (!api || !agent) throw new Error('the script tag needs data-api and data-agent');
   const res = await fetch(`${api}/v1/agents/${encodeURIComponent(agent)}/config`);
   if (!res.ok) throw new Error(`agent config: HTTP ${res.status}`);
-  const config = (await res.json()) as { enabled: boolean; name: string; appearance?: Appearance; conversation?: Conversation; default_mode?: 'guide' | 'drive' };
+  const config = (await res.json()) as { enabled: boolean; name: string; appearance?: Appearance; conversation?: Conversation; default_mode?: 'guide' | 'drive'; server_voice?: boolean };
   // Kill switch (plan 5.3): a disabled agent renders nothing, and a walkthrough in progress is dropped.
   if (!config.enabled) return stop();
   enabled = true;
   const look = config.appearance;
-  const options = { api, agent, onAccept: guard(begin), conversation: config.conversation, defaultMode: config.default_mode, describe };
+  const options = { api, agent, onAccept: guard(begin), conversation: config.conversation, defaultMode: config.default_mode, describe, serverVoice: config.server_voice === true };
   // Hidden pages: no chat button there, but a walkthrough already under way carries on.
+  let chat: Chat | null = null;
   if (!look || !hiddenOn(look.hidden_pages, location.pathname)) {
-    if (look) mount(config.name, look, options);
-    else new Chat(getUi(), { ...options, title: config.name });
+    chat = look ? mount(config.name, look, options) : new Chat(getUi(), { ...options, title: config.name });
   }
+  onNarrate((text) => chat?.narrate(text));
   onProgress((id, status, step) => {
     if (status === 'done') markDone(agent, id);
     track(api, agent, id, status, step);
   });
   const progress = loadProgress();
-  if (progress) await play(getUi(), progress.journey, progress.index, progress.mode);
+  if (progress) await play(getUi(), progress.journey, progress.index, progress.mode, progress.assist);
 });
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
 else init();

@@ -13,6 +13,8 @@ export interface ChatOptions {
   defaultMode?: 'guide' | 'drive';
   /** Title and length of a walkthrough, for checklist offers. */
   describe?(journeyId: string): Promise<{ title: string; steps: number; description?: string }>;
+  /** The server turns speech into text and replies into audio (/v1/voice/*), so any browser can talk; otherwise the browser's own speech is used. */
+  serverVoice?: boolean;
 }
 
 /** apps/server/src/agents.ts Conversation, as /config sends it. */
@@ -56,6 +58,8 @@ interface Recognizer {
 }
 type RecognizerClass = new () => Recognizer;
 const lang = () => document.documentElement.lang || navigator.language;
+const MAX_RECORD_MS = 20_000; // matches what the server accepts (about a minute of audio is its limit, 20 seconds is plenty for a question)
+const MAX_SPOKEN_CHARS = 800; // the server's limit for one spoken reply
 
 /** Starters and suggestions for this page: the first matching page entry, else the defaults. */
 export function forPage(c: Conversation, path: string) {
@@ -101,6 +105,9 @@ export class Chat {
   private speaker: HTMLButtonElement | null = null;
   private mic: HTMLButtonElement | null = null;
   private recognizer: Recognizer | null = null;
+  private recorder: MediaRecorder | null = null;
+  private audio: HTMLAudioElement | null = null;
+  private speakGen = 0; // a spoken reply that arrives after the visitor moved on is dropped
 
   constructor(ui: Ui, options: ChatOptions) {
     this.options = options;
@@ -118,13 +125,15 @@ export class Chat {
     const voice = options.conversation?.voice === true;
     const w = window as unknown as { SpeechRecognition?: RecognizerClass; webkitSpeechRecognition?: RecognizerClass };
     const Recognition = voice ? (w.SpeechRecognition ?? w.webkitSpeechRecognition) : undefined;
-    if (Recognition) {
-      this.mic = h('button', { type: 'button', className: 'voice mic', onclick: () => this.listen(Recognition) }, icon(MIC));
+    // The server voice records with the browser's microphone and works in any browser that can record; else the browser's recognition.
+    const serverMic = voice && options.serverVoice === true && !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined';
+    if (serverMic || Recognition) {
+      this.mic = h('button', { type: 'button', className: 'voice mic', onclick: () => (serverMic ? void this.record() : this.listen(Recognition!)) }, icon(MIC));
       this.mic.setAttribute('aria-label', 'Speak your question');
       this.mic.setAttribute('aria-pressed', 'false');
       form.insertBefore(this.mic, this.sendButton);
     }
-    if (voice && 'speechSynthesis' in window) {
+    if (voice && ('speechSynthesis' in window || options.serverVoice === true)) {
       this.speaker = h('button', { type: 'button', className: 'voice', onclick: () => this.setSpeak(this.speaker!.getAttribute('aria-pressed') !== 'true') }, icon(SPEAKER));
       this.speaker.setAttribute('aria-label', 'Read replies aloud');
       this.setSpeak(stored(SPEAK_KEY) === '1');
@@ -190,14 +199,14 @@ export class Chat {
     if (open && this.greeting) (this.greeting.remove(), (this.greeting = null), markSeen()); // it sits where the chat opens
     if (open && !this.started) this.start();
     if (open) this.input.focus();
-    else (this.recognizer?.stop(), this.speaker && speechSynthesis.cancel());
+    else (this.recognizer?.stop(), this.recorder?.stop(), this.speaker && this.silence());
   }
 
   /** Off by default: reading aloud starts only when the visitor turns it on or asks by voice. Remembered for this tab. */
   private setSpeak(on: boolean) {
     if (!this.speaker) return;
     this.speaker.setAttribute('aria-pressed', String(on));
-    if (!on) speechSynthesis.cancel();
+    if (!on) this.silence();
     try {
       sessionStorage.setItem(SPEAK_KEY, on ? '1' : '0');
     } catch {
@@ -209,7 +218,7 @@ export class Chat {
   private listen(Recognition: RecognizerClass) {
     if (this.recognizer) return this.recognizer.stop();
     if (this.busy) return;
-    if (this.speaker) speechSynthesis.cancel(); // don't transcribe our own reply
+    if (this.speaker) this.silence(); // don't transcribe our own reply
     const r = new Recognition();
     let heard = '';
     r.lang = lang();
@@ -234,14 +243,131 @@ export class Chat {
     r.start();
   }
 
-  /** Reads a reply with the browser's voice; citation marks like [1] are left out. */
+  /** A walkthrough step's narration, read only while the visitor has voice on; `null` cuts it off. */
+  narrate(text: string | null) {
+    if (text === null) return void (this.speaker && this.silence());
+    this.say(text);
+  }
+
+  /** Stops any voice that is speaking or about to (a reply still on its way is dropped when it arrives). */
+  private silence() {
+    this.speakGen++;
+    this.audio?.pause();
+    this.audio = null;
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+  }
+
+  /** Reads a reply aloud when the visitor has that on: the server's voice, or the browser's if that isn't available or fails. Citation marks like [1] are left out. */
   private say(text: string) {
     const words = text.replace(/\s*\[\d+\]/g, '').trim();
     if (this.speaker?.getAttribute('aria-pressed') !== 'true' || !words) return;
-    speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(words);
-    utterance.lang = lang();
-    speechSynthesis.speak(utterance);
+    this.silence();
+    const gen = this.speakGen;
+    const browserVoice = () => {
+      if (gen !== this.speakGen || !('speechSynthesis' in window)) return;
+      const utterance = new SpeechSynthesisUtterance(words);
+      utterance.lang = lang();
+      speechSynthesis.speak(utterance);
+    };
+    if (!this.options.serverVoice) return browserVoice();
+    void this.playServerVoice(words.slice(0, MAX_SPOKEN_CHARS), gen).catch(browserVoice);
+  }
+
+  private async playServerVoice(words: string, gen: number) {
+    const res = await this.voiceCall('/v1/voice/speak', 'application/json', JSON.stringify({ text: words }));
+    if (!res.ok) throw new Error(`voice: HTTP ${res.status}`);
+    const blob = await res.blob();
+    if (gen !== this.speakGen) return;
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    audio.onended = audio.onerror = () => URL.revokeObjectURL(url);
+    this.audio = audio;
+    await audio.play(); // refused without a recent click on some browsers: the caller falls back to the browser's voice
+  }
+
+  /** A voice request in this chat's session (started first if there is none; once more if it expired). */
+  private async voiceCall(path: string, contentType: string, body: BodyInit): Promise<Response> {
+    let res: Response | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!this.token) {
+        const started = await this.startSession();
+        if (!started.ok) return started;
+      }
+      res = await fetch(`${this.options.api}${path}`, { method: 'POST', headers: { 'content-type': contentType, authorization: `Bearer ${this.token}` }, body });
+      if (res.status !== 401) break;
+      this.setToken(null);
+    }
+    return res!;
+  }
+
+  /** Mic, server voice: records on the visitor's click (a second click, or a pause in their speech, ends it), the server turns it into text, and it is sent like a typed question. */
+  private async record() {
+    if (this.recorder) return this.recorder.stop();
+    if (this.busy) return;
+    this.silence(); // don't record our own reply
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      return void this.bubble('bot', 'The microphone is blocked. Allow it for this site in your browser, or type your question.');
+    }
+    const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported?.(t));
+    const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    const parts: Blob[] = [];
+    recorder.ondataavailable = (e) => void (e.data.size && parts.push(e.data));
+    const stopWatching = this.watchSilence(stream, () => recorder.state !== 'inactive' && recorder.stop());
+    const limit = setTimeout(() => recorder.state !== 'inactive' && recorder.stop(), MAX_RECORD_MS);
+    recorder.onstop = () => {
+      clearTimeout(limit);
+      stopWatching();
+      stream.getTracks().forEach((t) => t.stop()); // the browser's "recording" mark goes away
+      this.recorder = null;
+      this.mic!.setAttribute('aria-pressed', 'false');
+      if (parts.length) void this.transcribe(new Blob(parts, { type: recorder.mimeType || type || 'audio/webm' }));
+    };
+    this.recorder = recorder;
+    this.mic!.setAttribute('aria-pressed', 'true');
+    recorder.start();
+  }
+
+  /**
+   * Calls `stop` a moment after the visitor stops talking (or if they never start).
+   * shortcut: a fixed loudness threshold; a noisy room never counts as quiet, so the second click or the 20 s limit ends it.
+   */
+  private watchSilence(stream: MediaStream, stop: () => void): () => void {
+    try {
+      const ctx = new AudioContext();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      const samples = new Uint8Array(analyser.fftSize);
+      const began = Date.now();
+      let lastLoud = 0;
+      const timer = setInterval(() => {
+        analyser.getByteTimeDomainData(samples);
+        const now = Date.now();
+        if (samples.some((v) => Math.abs(v - 128) > 8)) lastLoud = now;
+        if (lastLoud ? now - lastLoud > 1200 : now - began > 6000) stop();
+      }, 100);
+      return () => (clearInterval(timer), void ctx.close().catch(() => {}));
+    } catch {
+      return () => {}; // no audio analysis here: the second click or the time limit ends the recording
+    }
+  }
+
+  private async transcribe(audio: Blob) {
+    let text = '';
+    try {
+      const res = await this.voiceCall('/v1/voice/transcribe', audio.type, audio);
+      if (!res.ok) throw new Error(`voice: HTTP ${res.status}`);
+      text = (((await res.json()) as { text?: string }).text ?? '').trim();
+    } catch {
+      return void this.bubble('bot', "I couldn't use the microphone just now. Please type your question.");
+    }
+    if (!text) return void this.bubble('bot', "I didn't catch that. Try again, or type your question.");
+    this.input.value = text.slice(0, this.input.maxLength);
+    this.setSpeak(true); // a spoken question gets a spoken answer
+    void this.send();
   }
 
   /** First open: checklist, the author's opening messages and suggested questions. */
@@ -358,19 +484,24 @@ export class Chat {
 
   private async post(text: string): Promise<Response> {
     if (!this.token) {
-      const res = await fetch(`${this.options.api}/v1/chat/start`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ agent_id: this.options.agent }),
-      });
+      const res = await this.startSession();
       if (!res.ok) return res;
-      this.setToken(((await res.json()) as { session_token: string }).session_token);
     }
     return fetch(`${this.options.api}/v1/chat/message`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${this.token}` },
       body: JSON.stringify({ text, path: location.pathname }),
     });
+  }
+
+  private async startSession(): Promise<Response> {
+    const res = await fetch(`${this.options.api}/v1/chat/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ agent_id: this.options.agent }),
+    });
+    if (res.ok) this.setToken(((await res.json()) as { session_token: string }).session_token);
+    return res;
   }
 
   private setToken(token: string | null) {

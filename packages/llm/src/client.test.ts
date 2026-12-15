@@ -112,7 +112,7 @@ test('config: placeholders are refused with the names to set', () => {
 
 test('config: valid values, empty key allowed for local models, defaults applied', () => {
   assert.deepEqual(loadLlmConfig({ LLM_BASE_URL: 'http://localhost:11434/v1/', LLM_API_KEY: '', LLM_MODEL: 'local' }), {
-    baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'local', fallbackModel: undefined, timeoutMs: 60000, maxOutputTokens: 1024, embeddingModel: undefined,
+    baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'local', fallbackModel: undefined, timeoutMs: 60000, maxOutputTokens: 1024, embeddingModel: undefined, sttModel: undefined, ttsModel: undefined, ttsVoice: undefined,
   });
 });
 
@@ -132,4 +132,60 @@ test('embed: batches of 64 in input order, tokens summed; no model or a failure 
   await assert.rejects(embed(config, ['x']), /EMBEDDING_MODEL/);
   handler = (_b, res) => res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: 'bad model' } }));
   await assert.rejects(embed({ ...config, embeddingModel: 'emb' }, ['x']), (e: LlmError) => /bad model/.test(e.message) && !e.transient);
+});
+
+// Speech (voice helper): the request shapes the provider documents, and every failure as an LlmError.
+test('speech: voice is on only when both models are set; audio formats are matched by MIME type', async () => {
+  const { voiceEnabled, audioFormat } = await import('./index.ts');
+  assert.equal(voiceEnabled(config), false);
+  assert.equal(voiceEnabled({ ...config, sttModel: 'stt' }), false);
+  assert.equal(voiceEnabled({ ...config, sttModel: 'stt', ttsModel: 'tts' }), true);
+  assert.equal(audioFormat('audio/webm;codecs=opus'), 'webm');
+  assert.equal(audioFormat('Audio/MP4'), 'm4a');
+  assert.equal(audioFormat('text/html'), null);
+  assert.equal(audioFormat(undefined), null);
+  const loaded = loadLlmConfig({ LLM_BASE_URL: 'http://x/v1', LLM_MODEL: 'm', VOICE_STT_MODEL: 'a', VOICE_TTS_MODEL: 'b', VOICE_TTS_VOICE: 'nadine' });
+  assert.deepEqual([loaded.sttModel, loaded.ttsModel, loaded.ttsVoice], ['a', 'b', 'nadine']);
+});
+
+test('transcribe: sends base64 audio with its format and returns the trimmed text', async () => {
+  const { transcribe } = await import('./index.ts');
+  requests.length = 0;
+  handler = (_b, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: ' how do I import contacts \n', usage: {} }));
+  const text = await transcribe({ ...config, sttModel: 'stt-model' }, new Uint8Array([1, 2, 3]), 'webm');
+  assert.equal(text, 'how do I import contacts');
+  assert.deepEqual(requests[0].body, { model: 'stt-model', input_audio: { data: 'AQID', format: 'webm' } });
+  assert.equal(requests[0].auth, 'Bearer test-key');
+});
+
+test('transcribe: provider errors and a missing model are LlmErrors; 429 is worth retrying', async () => {
+  const { transcribe } = await import('./index.ts');
+  await assert.rejects(transcribe(config, new Uint8Array([1]), 'webm'), /VOICE_STT_MODEL/);
+  handler = (_b, res) => res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: 'slow down' } }));
+  await assert.rejects(transcribe({ ...config, sttModel: 's' }, new Uint8Array([1]), 'webm'), (e: LlmError) => e instanceof LlmError && e.status === 429 && e.transient);
+  handler = (_b, res) => res.writeHead(200, { 'content-type': 'application/json' }).end('{"no":"text"}');
+  await assert.rejects(transcribe({ ...config, sttModel: 's' }, new Uint8Array([1]), 'webm'), /no text/);
+});
+
+test('speak: asks for mp3 with the configured voice and returns the audio bytes', async () => {
+  const { speak } = await import('./index.ts');
+  requests.length = 0;
+  handler = (_b, res) => res.writeHead(200, { 'content-type': 'audio/mpeg' }).end(Buffer.from([9, 8, 7]));
+  const out = await speak({ ...config, ttsModel: 'tts-model', ttsVoice: 'nadine' }, 'Hello there');
+  assert.deepEqual([...out.audio], [9, 8, 7]);
+  assert.equal(out.contentType, 'audio/mpeg');
+  assert.deepEqual(requests[0].body, { model: 'tts-model', input: 'Hello there', response_format: 'mp3', voice: 'nadine' });
+  await speak({ ...config, ttsModel: 'tts-model' }, 'No voice set');
+  assert.equal('voice' in requests[1].body, false);
+});
+
+test('speak: a reply that is not audio, an empty one, an error and a missing model all fail', async () => {
+  const { speak } = await import('./index.ts');
+  await assert.rejects(speak(config, 'hi'), /VOICE_TTS_MODEL/);
+  handler = (_b, res) => res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+  await assert.rejects(speak({ ...config, ttsModel: 't' }, 'hi'), /no audio/);
+  handler = (_b, res) => res.writeHead(200, { 'content-type': 'audio/mpeg' }).end();
+  await assert.rejects(speak({ ...config, ttsModel: 't' }, 'hi'), /no audio/);
+  handler = (_b, res) => res.writeHead(500).end('{"error":"boom"}');
+  await assert.rejects(speak({ ...config, ttsModel: 't' }, 'hi'), (e: LlmError) => e.status === 500 && e.transient);
 });
