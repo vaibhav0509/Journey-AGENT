@@ -150,8 +150,9 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
     const step = journey.steps[index];
     save({ journey, index, mode, assist });
     tell('step');
-    // "Do it for me" does one step: the next one, and the next page, start in guide mode.
-    const advance = () => save({ journey, index: index + 1, mode: 'guide', assist });
+    // "Do it for me" carries on by itself, also across a page load (that save is fresh for DRIVE_RESUME_MS), until the visitor
+    // takes over, presses Stop, or reaches a step only they can do. A step the visitor did themselves keeps the mode they were in.
+    const advance = () => save({ journey, index: index + 1, mode, assist });
 
     let el: Element | null = null;
     if (step.type !== 'goto') {
@@ -187,10 +188,8 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
       const at = matchUrlPattern(step.url_pattern, location.pathname) ? index : 0;
       return ui.paused(journey.title, index + 1, journey.steps.length, step.narration, () => void play(ui, journey, at, 'guide', assist).catch((e) => console.error('[journey-agent]', e)));
     }
-    if (outcome === 'next') {
-      index++;
-      mode = 'guide';
-    } else mode = outcome; // switched between guide and drive: redo this step in the new mode
+    if (outcome === 'next') index++;
+    else mode = outcome; // switched between guide and drive: redo this step in the new mode
   }
   tell('done');
   end(ui, `Done: ${journey.title}.`);
@@ -296,12 +295,16 @@ function doStep(
     if (step.type === 'wait' || step.type === 'scroll') {
       next(); // the element showed up / is in view: nothing for the visitor to do
     } else if (driving) {
-      on(document, 'keydown', (e) => fromVisitor(e) && finish('guide')); // visitor input stops "Do it for me"
+      // The visitor touching the page takes over: back to guide mode, with "Do it for me" there to hand it back.
+      on(document, 'keydown', (e) => fromVisitor(e) && finish('guide'));
+      on(document, 'mousedown', (e) => fromVisitor(e) && finish('guide'));
+      // shortcut: a pause long enough to read the narration (about 30 ms a character), not waiting for it to be spoken; match it to the voice when that matters.
+      const pause = reducedMotion() ? 150 : Math.min(4000, 900 + step.narration.length * 30);
       const timer = setTimeout(() => {
         advance();
         act(step, el);
         finish('next');
-      }, reducedMotion() ? 150 : 700);
+      }, pause);
       cleanups.push(() => clearTimeout(timer));
     }
   });

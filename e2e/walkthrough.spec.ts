@@ -32,8 +32,8 @@ test('guide mode: nothing moves until the visitor accepts, then each step waits 
   await expect(text(page, 'Done: Import contacts from CSV.')).toBeVisible();
 });
 
-test('do it for me: Do it for me and Stop on every step, one step per press, never the destructive step', async ({ page }) => {
-  // Chosen on the chat's offer, which leads with Do it for me when the agent's default mode is drive (config rewritten here).
+// Chosen on the chat's offer, which leads with Do it for me when the agent's default mode is drive (config rewritten here).
+async function startDriving(page: Page) {
   await page.route('**/v1/agents/demo/config', async (route) => {
     const config = await (await route.fetch()).json();
     await route.fulfill({ json: { ...config, default_mode: 'drive', conversation: { starters: [], suggestions: ['How do I import contacts?'], pages: [], checklist: { title: '', items: [] } } } });
@@ -42,23 +42,42 @@ test('do it for me: Do it for me and Stop on every step, one step per press, nev
   await page.getByRole('button', { name: 'Open Demo shop helper' }).click();
   await page.locator('journey-agent-root .panel').getByRole('button', { name: 'How do I import contacts?' }).click();
   await page.locator('journey-agent-root .offer').getByRole('button', { name: 'Do it for me' }).click();
-  const drive = () => page.locator('journey-agent-root .card').getByRole('button', { name: 'Do it for me' }).click();
+}
 
-  await expect(page).toHaveURL(/contacts\.html/); // the click on the offer did step 1
-  await expect(text(page, 'Step 2 of 4')).toBeVisible();
-  await expect(page.locator('journey-agent-root .card').getByRole('button')).toHaveText(['Stop', 'Do it for me']);
-  await page.waitForTimeout(1500); // driving would have clicked Import by now
-  await expect(page).toHaveURL(/contacts\.html/);
+test('do it for me: the agent clicks through by itself, the visitor only watches, and the destructive step stays theirs', async ({ page }) => {
+  await startDriving(page);
+  const card = page.locator('journey-agent-root .card');
 
-  await drive();
-  await expect(page).toHaveURL(/import\.html/);
-  await expect(text(page, 'Step 3 of 4')).toBeVisible();
-  await drive();
-  await expect(page.getByLabel('List name')).toHaveValue('Newsletter');
+  // Nobody touches the page from here: it goes Contacts, Import, fills the name on its own.
+  await expect(page).toHaveURL(/contacts\.html/, { timeout: 10_000 });
+  await expect(page).toHaveURL(/import\.html/, { timeout: 10_000 });
+  await expect(page.getByLabel('List name')).toHaveValue('Newsletter', { timeout: 10_000 });
+
+  // The last step sends the import: the widget never does that one. Only Stop, and it waits.
   await expect(text(page, 'Step 4 of 4 · you do this one')).toBeVisible();
-  await expect(page.locator('journey-agent-root .card').getByRole('button')).toHaveText(['Stop']); // the widget won't do this one
+  await expect(card.getByRole('button')).toHaveText(['Stop']);
   await page.waitForTimeout(1500);
   await expect(page.getByText(/Imported into/)).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Confirm import' }).click(); // the visitor does it
+  await expect(page.getByText('Imported into Newsletter')).toBeVisible();
+  await expect(text(page, 'Done: Import contacts from CSV.')).toBeVisible();
+});
+
+test('do it for me: while it drives the bubble shows only Stop, and the visitor touching the page takes over', async ({ page }) => {
+  await startDriving(page);
+  const card = page.locator('journey-agent-root .card');
+  await expect(page).toHaveURL(/contacts\.html/, { timeout: 10_000 });
+  await expect(text(page, 'Step 2 of 4 · doing it for you')).toBeVisible();
+  await expect(card.getByRole('button')).toHaveText(['Stop']); // running by itself: only Stop
+
+  await page.keyboard.press('Shift'); // the visitor takes over
+  await expect(card.getByRole('button')).toHaveText(['Stop', 'Do it for me']);
+  await page.waitForTimeout(3000); // driving would have clicked Import by now
+  await expect(page).toHaveURL(/contacts\.html/);
+
+  await card.getByRole('button', { name: 'Do it for me' }).click(); // handing it back
+  await expect(page).toHaveURL(/import\.html/, { timeout: 10_000 });
 });
 
 test('a click away from the highlighted item is ignored and the step stays', async ({ page }) => {
