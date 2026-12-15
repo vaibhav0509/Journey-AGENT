@@ -8,8 +8,6 @@ export interface PointOptions {
   position: number;
   total: number;
   mode: Mode;
-  /** What the visitor chose at the start. "Show me" (guide): Stop and Next. "Do it for me" (drive): only Stop while it drives; Do it for me and Stop when paused. */
-  assist: Mode;
   /** The visitor must do this step themselves (destructive, sensitive or asks for their input). */
   visitorOnly: boolean;
   onStop(): void;
@@ -180,12 +178,8 @@ export class Ui {
   point(el: Element | null, o: PointOptions) {
     this.clear();
     const status = o.visitorOnly ? ' · you do this one' : o.mode === 'drive' ? ' · doing it for you' : '';
-    const canDrive = o.assist === 'drive' && !o.visitorOnly;
-    const buttons = [button('Stop', o.onStop)];
-    if (canDrive && o.mode === 'guide') buttons.push(button('Do it for me', o.onDrive, true));
-    // Next is for Show me only, and it only moves the walkthrough on: it never clicks for the visitor. A Do it for me session
-    // never has one: the widget does the steps, and Stop is the visitor's only control while it runs.
-    if (o.assist === 'guide') buttons.push(button('Next', o.onNext));
+    const buttons = [button('Stop', o.onStop), button('Next', o.onNext)];
+    if (o.mode === 'guide' && !o.visitorOnly) buttons.push(button('Do it for me', o.onDrive, true));
     const narration = o.visitorOnly && o.mode === 'drive' ? `${o.narration} I won't do this one for you.` : o.narration;
     this.bubble = h(
       'div',
@@ -203,14 +197,6 @@ export class Ui {
     this.target = el;
     this.show(h('div', { className: 'ring' }), h('div', { className: 'cursor' }), this.bubble);
     this.track();
-  }
-
-  /** Shown while the next item is being looked for, so a press on Next never seems to do nothing; Stop still works. */
-  looking(position: number, total: number, onStop: () => void) {
-    this.clear();
-    const text = 'Looking for it on this page…';
-    this.live.textContent = `Step ${position} of ${total}. ${text}`;
-    this.show(this.card(`Step ${position} of ${total}`, h('p', { textContent: text }), h('div', { className: 'row' }, button('Stop', onStop))));
   }
 
   /** After Stop: where the visitor got to, with a button to carry on (a click, so consent still holds). */

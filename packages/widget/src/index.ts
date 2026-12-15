@@ -133,7 +133,7 @@ const init = guard(async () => {
     track(api, agent, id, status, step);
   });
   const progress = loadProgress();
-  if (progress) await play(getUi(), progress.journey, progress.index, progress.mode, progress.assist);
+  if (progress) await play(getUi(), progress.journey, progress.index, progress.mode);
 });
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
 else init();

@@ -5,8 +5,6 @@ import type { Mode, Ui } from './ui.ts';
 const PROGRESS_KEY = 'journey-agent:progress';
 const RESUME_TTL_MS = 30 * 60_000; // shortcut: plan leaves the inactivity timeout "to set"; move to agent config with the backend
 const DRIVE_RESUME_MS = 15_000; // shortcut: a page that loads slower than this drops back to guide mode; tune with real sites
-const LOOKING_AFTER_MS = 250; // how long a step may take to appear before the "looking for it" card replaces the last bubble
-const DRIVE_PAUSE_MS = 500; // how long "Do it for me" shows each item before clicking it
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 type Outcome = 'next' | 'stop' | 'pause' | Mode;
@@ -15,8 +13,6 @@ interface Progress {
   journey: JourneyVersion;
   index: number;
   mode: Mode;
-  /** What the visitor chose at the start: "Show me" (guide) shows only Stop, "Do it for me" (drive) shows Do it for me and Stop on every step. */
-  assist: Mode;
 }
 
 let current: { run: AbortController; ui: Ui } | null = null;
@@ -61,7 +57,7 @@ export function loadProgress(): Progress | null {
     if (!Number.isInteger(p.index) || p.index < 0 || p.index >= journey.steps.length) return null;
     // "Do it for me" only carries over a page load that follows its own click (plan 5.3 Drive mode); an older save comes back as guide.
     const fresh = Date.now() - p.at <= DRIVE_RESUME_MS;
-    return { journey, index: p.index, mode: p.mode === 'drive' && fresh ? 'drive' : 'guide', assist: p.assist === 'drive' ? 'drive' : 'guide' };
+    return { journey, index: p.index, mode: p.mode === 'drive' && fresh ? 'drive' : 'guide' };
   } catch {
     clearProgress();
     return null;
@@ -92,13 +88,13 @@ const START_WAIT_MS = 8000;
  * host start_url names. A page load resumes from the saved progress. The one-time flag stops a loop when the site
  * redirects the start page somewhere else. Returns true when the page is being replaced.
  */
-async function goToStart(journey: JourneyVersion, mode: Mode, assist: Mode): Promise<boolean> {
+async function goToStart(journey: JourneyVersion, mode: Mode): Promise<boolean> {
   const first = journey.steps[0];
   try {
     const here = !journey.start_url || !first || matchUrlPattern(first.url_pattern, location.pathname);
     if (here || sessionStorage.getItem(HOMED_KEY) === journey.journey_id) return (sessionStorage.removeItem(HOMED_KEY), false);
     sessionStorage.setItem(HOMED_KEY, journey.journey_id);
-    save({ journey, index: 0, mode, assist });
+    save({ journey, index: 0, mode });
   } catch {
     return false; // storage blocked: it couldn't resume after the page load, so stay and play from here
   }
@@ -139,9 +135,9 @@ async function resync(journey: JourneyVersion, from: number, signal: AbortSignal
 }
 
 /** Plays a journey from `start`. Only call after the visitor accepted the offer (plan 5.3 Consent). */
-export async function play(ui: Ui, journey: JourneyVersion, start: number, startMode: Mode, assist: Mode = startMode): Promise<void> {
+export async function play(ui: Ui, journey: JourneyVersion, start: number, startMode: Mode): Promise<void> {
   stop();
-  if (start === 0 && (await goToStart(journey, startMode, assist))) return;
+  if (start === 0 && (await goToStart(journey, startMode))) return;
   const run = new AbortController();
   current = { run, ui };
   let mode = startMode;
@@ -150,17 +146,14 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
   if (start === 0) tell('started');
   while (index < journey.steps.length) {
     const step = journey.steps[index];
-    save({ journey, index, mode, assist });
+    save({ journey, index, mode });
     tell('step');
-    // "Do it for me" carries on by itself, also across a page load (that save is fresh for DRIVE_RESUME_MS), until the visitor
-    // takes over, presses Stop, or reaches a step only they can do. A step the visitor did themselves keeps the mode they were in.
-    const advance = () => save({ journey, index: index + 1, mode, assist });
+    // "Do it for me" does one step: the next one, and the next page, start in guide mode.
+    const advance = () => save({ journey, index: index + 1, mode: 'guide' });
 
     let el: Element | null = null;
     if (step.type !== 'goto') {
-      // Not found at once (a page still loading, or a step skipped with Next): say so after a moment instead of leaving the last bubble up.
-      const waiting = setTimeout(() => ui.looking(index + 1, journey.steps.length, () => (tell('stopped'), stop())), LOOKING_AFTER_MS);
-      const found = await findStep(step, run.signal).finally(() => clearTimeout(waiting));
+      const found = await findStep(step, run.signal);
       if (run.signal.aborted) return;
       if (!found) {
         if (step.on_fail === 'continue') {
@@ -174,7 +167,7 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
           tell('stopped');
           stop();
           const s = journey.steps[at];
-          return ui.offTrack(journey.title, at + 1, journey.steps.length, s.narration, () => void play(ui, journey, at, 'guide', assist).catch((e) => console.error('[journey-agent]', e)));
+          return ui.offTrack(journey.title, at + 1, journey.steps.length, s.narration, () => void play(ui, journey, at, 'guide').catch((e) => console.error('[journey-agent]', e)));
         }
         tell('failed');
         return end(ui, "I can't find the next step on this page. It may have changed, so I stopped the walkthrough.");
@@ -182,7 +175,7 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
       el = found.el;
     }
 
-    const outcome = await doStep(ui, step, el, index + 1, journey.steps.length, mode, assist, run.signal, advance);
+    const outcome = await doStep(ui, step, el, index + 1, journey.steps.length, mode, run.signal, advance);
     if (run.signal.aborted) return; // another walkthrough replaced this one
     if (outcome === 'stop') return (tell('stopped'), stop());
     if (outcome === 'pause') {
@@ -190,10 +183,12 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
       stop();
       // Resuming is a visitor click; if they left the step's page, start over from the first step (it goes to the start page).
       const at = matchUrlPattern(step.url_pattern, location.pathname) ? index : 0;
-      return ui.paused(journey.title, index + 1, journey.steps.length, step.narration, () => void play(ui, journey, at, 'guide', assist).catch((e) => console.error('[journey-agent]', e)));
+      return ui.paused(journey.title, index + 1, journey.steps.length, step.narration, () => void play(ui, journey, at, 'guide').catch((e) => console.error('[journey-agent]', e)));
     }
-    if (outcome === 'next') index++;
-    else mode = outcome; // switched between guide and drive: redo this step in the new mode
+    if (outcome === 'next') {
+      index++;
+      mode = 'guide';
+    } else mode = outcome; // switched between guide and drive: redo this step in the new mode
   }
   tell('done');
   end(ui, `Done: ${journey.title}.`);
@@ -245,7 +240,7 @@ function act(step: Step, el: Element | null) {
 }
 
 function doStep(
-  ui: Ui, step: Step, el: Element | null, position: number, total: number, mode: Mode, assist: Mode, signal: AbortSignal, advance: () => void,
+  ui: Ui, step: Step, el: Element | null, position: number, total: number, mode: Mode, signal: AbortSignal, advance: () => void,
 ): Promise<Outcome> {
   return new Promise((resolve) => {
     const cleanups: (() => void)[] = [];
@@ -277,7 +272,7 @@ function doStep(
 
     if (el) el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
     ui.point(el, {
-      narration: step.narration, position, total, mode, assist, visitorOnly: onlyVisitor,
+      narration: step.narration, position, total, mode, visitorOnly: onlyVisitor,
       onStop: () => finish('pause'), onNext: next, onDrive: () => finish('drive'),
     });
     // shortcut: a page load drops the browser's permission to speak until the visitor clicks again, so a step after a
@@ -297,16 +292,12 @@ function doStep(
     if (step.type === 'wait' || step.type === 'scroll') {
       next(); // the element showed up / is in view: nothing for the visitor to do
     } else if (driving) {
-      // The visitor touching the page takes over: back to guide mode, with "Do it for me" there to hand it back.
-      on(document, 'keydown', (e) => fromVisitor(e) && finish('guide'));
-      on(document, 'mousedown', (e) => fromVisitor(e) && finish('guide'));
-      // shortcut: a fixed short pause, not tied to reading or speaking the narration; lengthen it (or wait for the voice) if visitors can't follow.
-      const pause = reducedMotion() ? 150 : DRIVE_PAUSE_MS;
+      on(document, 'keydown', (e) => fromVisitor(e) && finish('guide')); // visitor input stops "Do it for me"
       const timer = setTimeout(() => {
         advance();
         act(step, el);
         finish('next');
-      }, pause);
+      }, reducedMotion() ? 150 : 700);
       cleanups.push(() => clearTimeout(timer));
     }
   });

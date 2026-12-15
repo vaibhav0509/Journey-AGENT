@@ -47,7 +47,7 @@ test('a checklist card starts its walkthrough in guide mode; finished ones are t
   await expect(page.locator('journey-agent-root .card').getByText('Step 1 of 4')).toBeVisible(); // no offer card first
   await page.waitForTimeout(1500); // the agent's default is Do it for me, but a card never drives
   await expect(page).not.toHaveURL(/contacts\.html/);
-  await expect(page.locator('journey-agent-root .card').getByRole('button')).toHaveText(['Stop', 'Next']); // a card starts guide mode: Stop and Next, no Do it for me
+  await expect(page.locator('journey-agent-root .card').getByRole('button', { name: 'Do it for me' })).toBeVisible();
 
   await page.evaluate(() => localStorage.setItem('journey-agent:done:demo', '["import-contacts"]'));
   await page.reload();
