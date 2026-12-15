@@ -84,7 +84,10 @@ test('Show me: Next only moves the walkthrough on, it never clicks the item', as
   await page.getByRole('button', { name: 'Show me' }).click();
   await expect(text(page, 'Step 1 of 4')).toBeVisible();
   await page.getByRole('button', { name: 'Next' }).click();
-  // Step 2 is on the Contacts page, which nothing opened: the walkthrough looked for it, and says so.
+  // Step 2 is on the Contacts page, which nothing opened: Next answers at once with a "looking" card (never a bubble that seems stuck)...
+  await expect(text(page, 'Looking for it on this page…')).toBeVisible({ timeout: 2000 });
+  await expect(page.locator('journey-agent-root .card').getByRole('button')).toHaveText(['Stop']);
+  // ...and then says it couldn't find it.
   await expect(text(page, /can't find the next step/)).toBeVisible({ timeout: 15_000 });
   await expect(page).not.toHaveURL(/contacts\.html/);
 });

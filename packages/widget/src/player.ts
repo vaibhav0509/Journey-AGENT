@@ -5,6 +5,7 @@ import type { Mode, Ui } from './ui.ts';
 const PROGRESS_KEY = 'journey-agent:progress';
 const RESUME_TTL_MS = 30 * 60_000; // shortcut: plan leaves the inactivity timeout "to set"; move to agent config with the backend
 const DRIVE_RESUME_MS = 15_000; // shortcut: a page that loads slower than this drops back to guide mode; tune with real sites
+const LOOKING_AFTER_MS = 250; // how long a step may take to appear before the "looking for it" card replaces the last bubble
 const DRIVE_PAUSE_MS = 500; // how long "Do it for me" shows each item before clicking it
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -157,7 +158,9 @@ export async function play(ui: Ui, journey: JourneyVersion, start: number, start
 
     let el: Element | null = null;
     if (step.type !== 'goto') {
-      const found = await findStep(step, run.signal);
+      // Not found at once (a page still loading, or a step skipped with Next): say so after a moment instead of leaving the last bubble up.
+      const waiting = setTimeout(() => ui.looking(index + 1, journey.steps.length, () => (tell('stopped'), stop())), LOOKING_AFTER_MS);
+      const found = await findStep(step, run.signal).finally(() => clearTimeout(waiting));
       if (run.signal.aborted) return;
       if (!found) {
         if (step.on_fail === 'continue') {
@@ -275,8 +278,6 @@ function doStep(
     if (el) el.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
     ui.point(el, {
       narration: step.narration, position, total, mode, assist, visitorOnly: onlyVisitor,
-      // Steps the visitor can't finish by acting on the page (nothing to click or type) still need a way forward.
-      needsNext: step.type === 'highlight' || step.type === 'hover' || step.type === 'goto',
       onStop: () => finish('pause'), onNext: next, onDrive: () => finish('drive'),
     });
     // shortcut: a page load drops the browser's permission to speak until the visitor clicks again, so a step after a
