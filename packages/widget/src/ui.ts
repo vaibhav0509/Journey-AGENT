@@ -8,9 +8,9 @@ export interface PointOptions {
   position: number;
   total: number;
   mode: Mode;
-  /** What the visitor chose at the start. "Show me" (guide): only Stop. "Do it for me" (drive): Do it for me and Stop. */
+  /** What the visitor chose at the start. "Show me" (guide): Stop and Next. "Do it for me" (drive): only Stop while it drives; Do it for me and Stop when paused. */
   assist: Mode;
-  /** The step has no click or typing to wait for, so it needs a Next button (highlight, hover, go to). */
+  /** The step has no click or typing to wait for (highlight, hover, go to), so even a "Do it for me" step the widget won't do needs a Next. */
   needsNext: boolean;
   /** The visitor must do this step themselves (destructive, sensitive or asks for their input). */
   visitorOnly: boolean;
@@ -185,7 +185,8 @@ export class Ui {
     const canDrive = o.assist === 'drive' && !o.visitorOnly;
     const buttons = [button('Stop', o.onStop)];
     if (canDrive && o.mode === 'guide') buttons.push(button('Do it for me', o.onDrive, true));
-    if (o.needsNext && !canDrive) buttons.push(button('Next', o.onNext));
+    // Next only moves the walkthrough on; it never clicks for the visitor (that is what Do it for me is).
+    if (!canDrive && (o.assist === 'guide' || o.needsNext)) buttons.push(button('Next', o.onNext));
     const narration = o.visitorOnly && o.mode === 'drive' ? `${o.narration} I won't do this one for you.` : o.narration;
     this.bubble = h(
       'div',

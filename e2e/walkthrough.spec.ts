@@ -14,8 +14,8 @@ test('guide mode: nothing moves until the visitor accepts, then each step waits 
 
   await page.getByRole('button', { name: 'Show me' }).click();
   await expect(text(page, 'Step 1 of 4')).toBeVisible();
-  // "Show me": the visitor does each step, so the bubble offers only Stop (no Next, no Do it for me).
-  await expect(page.locator('journey-agent-root .card').getByRole('button')).toHaveText(['Stop']);
+  // "Show me": the visitor does each step, or presses Next; no Do it for me.
+  await expect(page.locator('journey-agent-root .card').getByRole('button')).toHaveText(['Stop', 'Next']);
   await page.getByRole('link', { name: 'Contacts', exact: true }).click();
 
   await expect(page).toHaveURL(/contacts\.html/);
@@ -78,6 +78,15 @@ test('do it for me: while it drives the bubble shows only Stop, and the visitor 
 
   await card.getByRole('button', { name: 'Do it for me' }).click(); // handing it back
   await expect(page).toHaveURL(/import\.html/, { timeout: 10_000 });
+});
+
+test('Show me: Next only moves the walkthrough on, it never clicks the item', async ({ page }) => {
+  await page.getByRole('button', { name: 'Show me' }).click();
+  await expect(text(page, 'Step 1 of 4')).toBeVisible();
+  await page.getByRole('button', { name: 'Next' }).click();
+  // Step 2 is on the Contacts page, which nothing opened: the walkthrough looked for it, and says so.
+  await expect(text(page, /can't find the next step/)).toBeVisible({ timeout: 15_000 });
+  await expect(page).not.toHaveURL(/contacts\.html/);
 });
 
 test('a click away from the highlighted item is ignored and the step stays', async ({ page }) => {

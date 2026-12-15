@@ -5,6 +5,7 @@ import type { Mode, Ui } from './ui.ts';
 const PROGRESS_KEY = 'journey-agent:progress';
 const RESUME_TTL_MS = 30 * 60_000; // shortcut: plan leaves the inactivity timeout "to set"; move to agent config with the backend
 const DRIVE_RESUME_MS = 15_000; // shortcut: a page that loads slower than this drops back to guide mode; tune with real sites
+const DRIVE_PAUSE_MS = 500; // how long "Do it for me" shows each item before clicking it
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 type Outcome = 'next' | 'stop' | 'pause' | Mode;
@@ -298,8 +299,8 @@ function doStep(
       // The visitor touching the page takes over: back to guide mode, with "Do it for me" there to hand it back.
       on(document, 'keydown', (e) => fromVisitor(e) && finish('guide'));
       on(document, 'mousedown', (e) => fromVisitor(e) && finish('guide'));
-      // shortcut: a pause long enough to read the narration (about 30 ms a character), not waiting for it to be spoken; match it to the voice when that matters.
-      const pause = reducedMotion() ? 150 : Math.min(4000, 900 + step.narration.length * 30);
+      // shortcut: a fixed short pause, not tied to reading or speaking the narration; lengthen it (or wait for the voice) if visitors can't follow.
+      const pause = reducedMotion() ? 150 : DRIVE_PAUSE_MS;
       const timer = setTimeout(() => {
         advance();
         act(step, el);
